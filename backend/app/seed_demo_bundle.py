@@ -106,7 +106,7 @@ DEMO_SAMPLE_ITEMS: list[dict[str, Any]] = [
 ]
 
 
-def build_bundle() -> int:
+def build_bundle(prefer_onnx: bool = True) -> int:
     ensure_dirs()
     init_db()
     sample_dir = BASE_DIR / "sample_photos"
@@ -123,7 +123,9 @@ def build_bundle() -> int:
             if not path.is_file():
                 print(f"WARN missing sample file: {path}", file=sys.stderr)
                 continue
-            proc = process_uploaded_garment_image(path.read_bytes(), item["file"], prefer_onnx=True)
+            proc = process_uploaded_garment_image(
+                path.read_bytes(), item["file"], prefer_onnx=prefer_onnx
+            )
             est = estimate_garment_attributes(proc.rgba_for_analysis)
             auto_attrs = est.attributes
 

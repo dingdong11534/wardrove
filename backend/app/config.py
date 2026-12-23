@@ -8,7 +8,9 @@ from pathlib import Path
 BASE_DIR = Path(__file__).resolve().parent.parent  # .../backend
 APP_DIR = Path(__file__).resolve().parent
 
-DATA_DIR = Path(os.environ.get("WARDROBE_DATA_DIR", BASE_DIR / "data")).resolve()
+IS_VERCEL = bool(os.environ.get("VERCEL"))
+_DEFAULT_DATA_DIR = Path("/tmp/wardrobe_data") if IS_VERCEL else (BASE_DIR / "data")
+DATA_DIR = Path(os.environ.get("WARDROBE_DATA_DIR", _DEFAULT_DATA_DIR)).resolve()
 DB_PATH = DATA_DIR / "wardrobe.db"
 
 MEDIA_DIR = DATA_DIR / "media"
@@ -45,7 +47,9 @@ _EXTRA_CORS = [
 ]
 CORS_ORIGINS = list(dict.fromkeys(_DEFAULT_CORS_ORIGINS + _EXTRA_CORS))
 
-DEMO_AUTOSEED = os.environ.get("WARDROBE_DEMO_AUTOSEED", "false").lower() in (
+DEMO_AUTOSEED = os.environ.get(
+    "WARDROBE_DEMO_AUTOSEED", "true" if IS_VERCEL else "false"
+).lower() in (
     "1",
     "true",
     "yes",

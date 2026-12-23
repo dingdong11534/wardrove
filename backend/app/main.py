@@ -6,6 +6,7 @@ import json
 import logging
 import shutil
 import sys
+import threading
 import time
 import uuid
 from contextlib import asynccontextmanager
@@ -23,6 +24,7 @@ from .config import (
     DEFAULT_WEIGHTS,
     DEMO_AUTOSEED,
     DEMO_SEED_DIR,
+    IS_VERCEL,
     MODEL_PATH,
     OCCASION_WEIGHT_PRESETS,
     ensure_dirs,
@@ -93,21 +95,50 @@ def _log_event(level: str, event: str, **fields: Any) -> None:
         logger.info(line)
 
 
+_SEED_LOCK = threading.Lock()
+_SEED_READY = False
+
+
 def _seed_demo_if_empty() -> None:
-    """Restore pre-baked CC/PD Wikimedia sample catalogue on a fresh ephemeral disk."""
-    if not DEMO_AUTOSEED or DB_PATH.exists():
+    """Populate CC/PD Wikimedia sample catalogue on a fresh ephemeral disk.
+
+    Uses pre-baked `/opt/demo_seed` (Docker/Render) in ~50 ms when present; otherwise
+    (Vercel serverless `/tmp`) runs the fast classical CIELAB cutout seed directly from
+    `backend/sample_photos/` once per cold start. Never revives items erased inside an
+    existing database file.
+    """
+    global _SEED_READY
+    if _SEED_READY and DB_PATH.exists():
         return
-    seed_db = DEMO_SEED_DIR / "wardrobe.db"
-    seed_media = DEMO_SEED_DIR / "media"
-    if not seed_db.is_file():
-        _log_event("warning", "demo_seed_missing", seed_dir=str(DEMO_SEED_DIR))
-        return
-    DATA_DIR.mkdir(parents=True, exist_ok=True)
-    shutil.copy2(seed_db, DB_PATH)
-    if seed_media.is_dir():
-        target_media = DATA_DIR / "media"
-        shutil.copytree(seed_media, target_media, dirs_exist_ok=True)
-    _log_event("info", "demo_seed_restored", db_path=str(DB_PATH.name))
+    with _SEED_LOCK:
+        if _SEED_READY and DB_PATH.exists():
+            return
+        ensure_dirs()
+        if not DEMO_AUTOSEED or DB_PATH.exists():
+            init_db()
+            _SEED_READY = True
+            return
+        seed_db = DEMO_SEED_DIR / "wardrobe.db"
+        seed_media = DEMO_SEED_DIR / "media"
+        if seed_db.is_file():
+            shutil.copy2(seed_db, DB_PATH)
+            if seed_media.is_dir():
+                target_media = DATA_DIR / "media"
+                shutil.copytree(seed_media, target_media, dirs_exist_ok=True)
+            init_db()
+            _SEED_READY = True
+            _log_event("info", "demo_seed_restored", source="prebaked", db_path=str(DB_PATH.name))
+            return
+        try:
+            from .seed_demo_bundle import build_bundle
+
+            count = build_bundle(prefer_onnx=MODEL_PATH.exists())
+            _SEED_READY = True
+            _log_event("info", "demo_seed_built", source="runtime", count=count, onnx=MODEL_PATH.exists())
+        except Exception as exc:
+            _log_event("error", "demo_seed_failed", error_type=type(exc).__name__, detail=str(exc))
+            init_db()
+            _SEED_READY = True
 
 
 @asynccontextmanager
@@ -118,6 +149,7 @@ async def lifespan(_: FastAPI):
     _log_event(
         "info",
         "startup",
+        runtime="vercel" if IS_VERCEL else "server",
         onnx_model_present=MODEL_PATH.exists(),
         demo_autoseed=DEMO_AUTOSEED,
         cors_origins_count=len(CORS_ORIGINS),
@@ -134,9 +166,12 @@ app = FastAPI(
 
 @app.middleware("http")
 async def structured_request_logging(request: Request, call_next):
-    """Privacy-safe structured JSON request logs for Render/container stdout (no query values or bodies)."""
+    """Privacy-safe structured JSON request logs for Render/Vercel stdout (no query values or bodies)."""
     request_id = request.headers.get("x-request-id") or uuid.uuid4().hex[:12]
     start = time.perf_counter()
+    # Guard against serverless runtimes that skip ASGI lifespan events
+    if (not _SEED_READY or not DB_PATH.exists()) and (request.url.path.startswith("/api/") or request.url.path.startswith("/media/")):
+        _seed_demo_if_empty()
     try:
         response = await call_next(request)
     except Exception as exc:
@@ -182,6 +217,8 @@ def health() -> dict[str, Any]:
     return {
         "status": "ok",
         "version": "0.1.0",
+        "runtime": "vercel" if IS_VERCEL else "server",
+        "storage_ephemeral": bool(IS_VERCEL or DEMO_AUTOSEED),
         "onnx_model_present": MODEL_PATH.exists(),
         "onnx_model_name": MODEL_PATH.name,
         "demo_autoseed": DEMO_AUTOSEED,
