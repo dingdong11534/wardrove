@@ -25,7 +25,9 @@ Desk screening of **9 active wardrobe apps** and **180 coded public review cards
 
 ## 3. Live Demonstration
 
-- **Production URL:** *Pending deployment.* Vercel serverless Functions cannot persist the local SQLite database (`wardrobe.db`), uploaded media files, or selective file deletion without external persistent storage. See [`docs/DEPLOYMENT.md`](docs/DEPLOYMENT.md) for the compatibility analysis and hosting options (Options A, B, and C).
+- **Frontend (Vercel Production):** **https://wardrove.vercel.app** (HTTP/2, `bom1` edge, security headers enabled, auto-deploys from `main`).
+- **Backend (Render Blueprint Ready):** [`render.yaml`](render.yaml) + [`backend/Dockerfile`](backend/Dockerfile) are ready for Render Free (`$0/mo`, pre-baked 16 MB `u2netp-onnx` CC/PD demo seed bundle, structured JSON stdout logging with `X-Request-ID`). Until the Render service is connected via `VITE_API_BASE` in Vercel, the hosted frontend cleanly displays its offline/unconnected state.
+- **Deployment & Hosting Notes:** [`docs/DEPLOYMENT.md`](docs/DEPLOYMENT.md) covers architecture limits (ephemeral Free container disk vs paid persistent disk), logging setup, and verification status.
 
 ## 4. Application Screenshots
 

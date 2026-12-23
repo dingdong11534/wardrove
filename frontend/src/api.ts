@@ -58,15 +58,30 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
   }
   if (!res.ok) {
     let message = `Request failed (${res.status}). Check your input and retry.`;
+    let isOffline = false;
     try {
-      const body = await res.json();
-      if (body?.detail) {
-        message = typeof body.detail === "string" ? body.detail : JSON.stringify(body.detail);
+      const ct = res.headers.get("content-type") || "";
+      if (ct.includes("application/json")) {
+        const body = await res.json();
+        if (body?.detail) {
+          message = typeof body.detail === "string" ? body.detail : JSON.stringify(body.detail);
+        }
+      } else if (!API_BASE && path.startsWith("/api/") && res.status === 404) {
+        message = "Backend API is not connected on this deployment yet. Deploy the Render backend and set VITE_API_BASE in Vercel.";
+        isOffline = true;
       }
     } catch {
       // ignore non-JSON body
     }
-    throw new ApiError(message, res.status, false);
+    throw new ApiError(message, res.status, isOffline);
+  }
+  const contentType = res.headers.get("content-type") || "";
+  if (!contentType.includes("application/json")) {
+    throw new ApiError(
+      "Backend API returned non-JSON data. Verify VITE_API_BASE points to the FastAPI backend.",
+      res.status,
+      true
+    );
   }
   return prefixMediaUrls((await res.json()) as T);
 }

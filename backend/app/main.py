@@ -3,12 +3,15 @@
 from __future__ import annotations
 
 import json
+import logging
 import shutil
+import sys
+import time
 import uuid
 from contextlib import asynccontextmanager
 from typing import Any
 
-from fastapi import FastAPI, File, Form, HTTPException, Query, UploadFile
+from fastapi import FastAPI, File, Form, HTTPException, Query, Request, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse, Response
 
@@ -64,6 +67,32 @@ from .services.wardrobe_service import (
 from .seed_data import load_sample_wardrobe
 
 
+logger = logging.getLogger("wardrove")
+if not logger.handlers:
+    handler = logging.StreamHandler(sys.stdout)
+    handler.setFormatter(logging.Formatter("%(message)s"))
+    logger.addHandler(handler)
+logger.setLevel(logging.INFO)
+logger.propagate = False
+
+
+def _log_event(level: str, event: str, **fields: Any) -> None:
+    payload = {
+        "ts": utc_now_iso(),
+        "level": level,
+        "service": "wardrove-api",
+        "event": event,
+        **fields,
+    }
+    line = json.dumps(payload, default=str)
+    if level == "error":
+        logger.error(line)
+    elif level == "warning":
+        logger.warning(line)
+    else:
+        logger.info(line)
+
+
 def _seed_demo_if_empty() -> None:
     """Restore pre-baked CC/PD Wikimedia sample catalogue on a fresh ephemeral disk."""
     if not DEMO_AUTOSEED or DB_PATH.exists():
@@ -71,12 +100,14 @@ def _seed_demo_if_empty() -> None:
     seed_db = DEMO_SEED_DIR / "wardrobe.db"
     seed_media = DEMO_SEED_DIR / "media"
     if not seed_db.is_file():
+        _log_event("warning", "demo_seed_missing", seed_dir=str(DEMO_SEED_DIR))
         return
     DATA_DIR.mkdir(parents=True, exist_ok=True)
     shutil.copy2(seed_db, DB_PATH)
     if seed_media.is_dir():
         target_media = DATA_DIR / "media"
         shutil.copytree(seed_media, target_media, dirs_exist_ok=True)
+    _log_event("info", "demo_seed_restored", db_path=str(DB_PATH.name))
 
 
 @asynccontextmanager
@@ -84,6 +115,13 @@ async def lifespan(_: FastAPI):
     ensure_dirs()
     _seed_demo_if_empty()
     init_db()
+    _log_event(
+        "info",
+        "startup",
+        onnx_model_present=MODEL_PATH.exists(),
+        demo_autoseed=DEMO_AUTOSEED,
+        cors_origins_count=len(CORS_ORIGINS),
+    )
     yield
 
 
@@ -93,12 +131,49 @@ app = FastAPI(
     lifespan=lifespan,
 )
 
+
+@app.middleware("http")
+async def structured_request_logging(request: Request, call_next):
+    """Privacy-safe structured JSON request logs for Render/container stdout (no query values or bodies)."""
+    request_id = request.headers.get("x-request-id") or uuid.uuid4().hex[:12]
+    start = time.perf_counter()
+    try:
+        response = await call_next(request)
+    except Exception as exc:
+        latency_ms = round((time.perf_counter() - start) * 1000, 1)
+        _log_event(
+            "error",
+            "unhandled_exception",
+            request_id=request_id,
+            method=request.method,
+            path=request.url.path,
+            latency_ms=latency_ms,
+            error_type=type(exc).__name__,
+        )
+        raise
+    latency_ms = round((time.perf_counter() - start) * 1000, 1)
+    response.headers["X-Request-ID"] = request_id
+    # Skip noisy health-check spam unless failing
+    if request.url.path != "/api/health" or response.status_code >= 400:
+        level = "error" if response.status_code >= 500 else ("warning" if response.status_code >= 400 else "info")
+        _log_event(
+            level,
+            "http_request",
+            request_id=request_id,
+            method=request.method,
+            path=request.url.path,
+            status=response.status_code,
+            latency_ms=latency_ms,
+        )
+    return response
+
 app.add_middleware(
     CORSMiddleware,
     allow_origins=CORS_ORIGINS,
     allow_credentials=False,
     allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
     allow_headers=["*"],
+    expose_headers=["X-Request-ID"],
 )
 
 

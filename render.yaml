@@ -26,9 +26,9 @@ services:
         value: "15728640"
       - key: WARDROBE_MAX_IMAGE_PIXELS
         value: "32000000"
-      # Set this in Render Dashboard to your exact Vercel frontend origin (comma-separated if multiple)
+      # Allowed Vercel frontend origins (comma-separated; add custom domain later if used)
       - key: WARDROBE_CORS_ORIGINS
-        value: ""
+        value: "https://wardrove.vercel.app,https://wardrove-sync-b6b3.vercel.app,https://wardrove-git-main-sync-b6b3.vercel.app"
     # disk:
     #   name: wardrove-data
     #   mountPath: /app/data
