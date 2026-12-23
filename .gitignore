@@ -1,0 +1,49 @@
+# Environment & secrets
+.env
+.env.*
+!.env.example
+
+# Python
+backend/.venv/
+.venv/
+**/__pycache__/
+*.py[cod]
+*$py.class
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+
+# Local runtime state, personal photos, SQLite DBs & backups (NEVER commit)
+backend/data/
+backend/backups/
+*.db
+*.db-wal
+*.db-shm
+*.sqlite
+*.sqlite3
+
+# Large downloaded model weights (download via docs/DEPLOYMENT.md)
+backend/app/models/*.onnx
+*.onnx
+*.pt
+*.pth
+*.safetensors
+
+# Node / Vite frontend
+frontend/node_modules/
+frontend/dist/
+frontend/tsconfig.tsbuildinfo
+*.log
+
+# Hosting & OS artifacts
+.vercel/
+.DS_Store
+Thumbs.db
+*.swp
+*.swo
+
+# Jupyter checkpoints
+.ipynb_checkpoints/
+
+# Local-only career/interview notes (keep out of public GitHub repo)
+docs/PORTFOLIO_EVIDENCE.md

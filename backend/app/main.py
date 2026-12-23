@@ -1,0 +1,915 @@
+"""FastAPI application entrypoint for Wardrove MVP (local loopback, zero paid APIs)."""
+
+from __future__ import annotations
+
+import json
+import uuid
+from contextlib import asynccontextmanager
+from typing import Any
+
+from fastapi import FastAPI, File, Form, HTTPException, Query, UploadFile
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import FileResponse, JSONResponse, Response
+
+from .config import (
+    CATEGORY_ROLES,
+    CORS_ORIGINS,
+    DEFAULT_WEIGHTS,
+    MODEL_PATH,
+    OCCASION_WEIGHT_PRESETS,
+    ensure_dirs,
+)
+from .database import db_session, init_db, utc_now_iso
+from .schemas import (
+    EraseExecuteRequest,
+    EraseSelection,
+    FeedbackCreate,
+    GarmentCreate,
+    GarmentStateEventCreate,
+    GarmentUpdate,
+    OutfitContext,
+    PlannerEntryUpsert,
+    SavedOutfitCreate,
+    SavedOutfitUpdate,
+    ScoringWeightsIn,
+    UserProfileIn,
+    WishlistItemCreate,
+    WishlistItemUpdate,
+)
+from .services.backup_service import export_wardrobe_manifest, export_wardrobe_zip_bytes
+from .services.classifier import estimate_garment_attributes
+from .services.colour_engine import FASHION_COLOR_HEX, describe_hex, resolve_garment_color_hex
+from .services.erase_service import execute_erase, preview_erase
+from .services.image_processing import (
+    InvalidImageError,
+    process_uploaded_garment_image,
+    reprocess_existing_original,
+    resolve_safe_media_path,
+)
+from .services.recommendation_engine import generate_recommendations
+from .services.wardrobe_service import (
+    add_state_event,
+    apply_reprocessed_estimation,
+    create_garment,
+    list_garments,
+    serialize_garment,
+    soft_delete_garment,
+    update_garment,
+)
+from .seed_data import load_sample_wardrobe
+
+
+@asynccontextmanager
+async def lifespan(_: FastAPI):
+    ensure_dirs()
+    init_db()
+    yield
+
+
+app = FastAPI(
+    title="Wardrove — Personal Wardrobe Intelligence API",
+    version="0.1.0",
+    lifespan=lifespan,
+)
+
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=CORS_ORIGINS,
+    allow_credentials=False,
+    allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
+    allow_headers=["*"],
+)
+
+
+@app.get("/api/health")
+def health() -> dict[str, Any]:
+    return {
+        "status": "ok",
+        "version": "0.1.0",
+        "onnx_model_present": MODEL_PATH.exists(),
+        "onnx_model_name": MODEL_PATH.name,
+        "categories": sorted(CATEGORY_ROLES.keys()),
+    }
+
+
+@app.get("/api/meta")
+def meta() -> dict[str, Any]:
+    return {
+        "categories": sorted(CATEGORY_ROLES.keys()),
+        "category_roles": CATEGORY_ROLES,
+        "weight_presets": OCCASION_WEIGHT_PRESETS,
+        "default_weights": DEFAULT_WEIGHTS,
+        "colour_reference": sorted(FASHION_COLOR_HEX.keys()),
+        "colour_hex_map": FASHION_COLOR_HEX,
+    }
+
+
+# ---------------------------------------------------------------------------
+# Safe Media Serving (strictly confined inside data/media/)
+# ---------------------------------------------------------------------------
+@app.get("/media/{folder}/{filename}")
+def serve_media(folder: str, filename: str):
+    if folder not in ("originals", "processed", "thumbnails"):
+        raise HTTPException(status_code=404, detail="Invalid media folder.")
+    if ".." in filename or "/" in filename or "\\" in filename:
+        raise HTTPException(status_code=400, detail="Invalid filename.")
+    path = resolve_safe_media_path(f"{folder}/{filename}")
+    if path is None or not path.is_file():
+        raise HTTPException(status_code=404, detail="Media file not found.")
+    return FileResponse(path)
+
+
+# ---------------------------------------------------------------------------
+# Wardrobe CRUD + Image Upload / Reprocessing + State Events
+# ---------------------------------------------------------------------------
+@app.get("/api/garments")
+def api_list_garments(
+    search: str = Query(default=""),
+    category: str = Query(default=""),
+    state: str = Query(default=""),
+    color: str = Query(default=""),
+    occasion: str = Query(default=""),
+    include_archived: bool = Query(default=False),
+    target_date: str | None = Query(default=None),
+) -> dict[str, Any]:
+    with db_session() as conn:
+        items = list_garments(
+            conn,
+            search=search,
+            category=category,
+            state=state,
+            color=color,
+            occasion=occasion,
+            include_archived=include_archived,
+            target_iso=target_date,
+        )
+    return {"count": len(items), "items": items}
+
+
+@app.get("/api/garments/{garment_id}")
+def api_get_garment(garment_id: str) -> dict[str, Any]:
+    with db_session() as conn:
+        row = conn.execute(
+            "SELECT * FROM garments WHERE id = ? AND active_status != 'deleted'",
+            (garment_id,),
+        ).fetchone()
+        if not row:
+            raise HTTPException(status_code=404, detail="Garment not found.")
+        g = serialize_garment(conn, row)
+        events = [
+            dict(r)
+            for r in conn.execute(
+                "SELECT * FROM garment_state_events WHERE garment_id = ? ORDER BY effective_from DESC, id DESC LIMIT 20",
+                (garment_id,),
+            ).fetchall()
+        ]
+        g["state_events"] = events
+        outfits_using = [
+            dict(r)
+            for r in conn.execute(
+                """SELECT DISTINCT o.id, o.title, o.status, o.is_favourite, o.worn_at
+                   FROM outfit_members om
+                   JOIN outfits o ON o.id = om.outfit_id
+                   WHERE om.garment_id = ? AND om.is_missing = 0
+                   ORDER BY o.updated_at DESC""",
+                (garment_id,),
+            ).fetchall()
+        ]
+        for o in outfits_using:
+            o["is_favourite"] = bool(o["is_favourite"])
+        g["outfits_using"] = outfits_using
+    return g
+
+
+@app.post("/api/garments", status_code=201)
+def api_create_garment(payload: GarmentCreate) -> dict[str, Any]:
+    data = payload.model_dump()
+    confirmed = {k for k, v in data.items() if v not in ("", None, [], "unknown")}
+    with db_session() as conn:
+        return create_garment(conn, data, confirmed_fields=confirmed)
+
+
+@app.post("/api/garments/upload", status_code=201)
+async def api_upload_garment(
+    file: UploadFile = File(...),
+    name: str = Form(default=""),
+    category: str = Form(default=""),
+    color_main: str = Form(default=""),
+    color_main_hex: str = Form(default=""),
+    pattern: str = Form(default=""),
+    fit: str = Form(default=""),
+    fabric: str = Form(default=""),
+    seasons: str = Form(default=""),
+    remove_bg: bool = Form(default=True),
+    is_sample: bool = Form(default=False),
+    formality: int = Form(default=2),
+    occasions: str = Form(default=""),
+    notes: str = Form(default=""),
+) -> dict[str, Any]:
+    raw = await file.read()
+    try:
+        proc = process_uploaded_garment_image(
+            raw, file.filename or "garment.jpg", prefer_onnx=remove_bg
+        )
+    except InvalidImageError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    est = estimate_garment_attributes(proc.rgba_for_analysis)
+    auto_attrs = est.attributes
+
+    auto_cat = auto_attrs.get("category", ("shirt", 0.2))[0]
+    auto_col = auto_attrs.get("color_main", ("", 0.0))[0]
+    auto_hex = auto_attrs.get("color_main_hex", ("", 0.0))[0]
+    auto_sec = auto_attrs.get("color_secondary", ([], 0.0))[0]
+    auto_pat = auto_attrs.get("pattern", ("unknown", 0.15))[0]
+
+    confirmed_fields: set[str] = set()
+    chosen_cat = (category or "").strip().lower().replace(" ", "_").replace("-", "_")
+    if chosen_cat:
+        confirmed_fields.add("category")
+    else:
+        chosen_cat = auto_cat
+
+    chosen_col = color_main.strip() or auto_col
+    chosen_hex = color_main_hex.strip() or (
+        resolve_garment_color_hex(chosen_col) if color_main.strip() else auto_hex
+    )
+    if color_main.strip():
+        confirmed_fields.add("color_main")
+    if color_main_hex.strip():
+        confirmed_fields.add("color_main_hex")
+
+    chosen_pat = pattern.strip().lower() or auto_pat
+    if pattern.strip():
+        confirmed_fields.add("pattern")
+
+    chosen_fit = fit.strip().lower() or "unknown"
+    if fit.strip():
+        confirmed_fields.add("fit")
+
+    chosen_fab = fabric.strip()
+    if chosen_fab:
+        confirmed_fields.add("fabric")
+
+    season_list = [s.strip().lower() for s in seasons.split(",") if s.strip()]
+    if season_list:
+        confirmed_fields.add("seasons")
+
+    clean_name = name.strip() or (
+        f"{chosen_col.title()} {chosen_cat.replace('_', ' ').title()}".strip()
+        if chosen_col
+        else f"Uploaded {chosen_cat.replace('_', ' ').title()}"
+    )
+    occ_list = [o.strip().lower() for o in occasions.split(",") if o.strip()]
+    if occ_list:
+        confirmed_fields.add("occasions")
+
+    data: dict[str, Any] = {
+        "name": clean_name[:120],
+        "category": chosen_cat,
+        "color_main": chosen_col,
+        "color_main_hex": chosen_hex,
+        "color_secondary": auto_sec,
+        "pattern": chosen_pat,
+        "fit": chosen_fit,
+        "fabric": chosen_fab,
+        "seasons": season_list,
+        "formality": max(1, min(5, int(formality))),
+        "occasions": occ_list,
+        "notes": notes.strip(),
+        "is_sample": bool(is_sample),
+    }
+
+    with db_session() as conn:
+        # Check exact duplicate SHA-256 hint (non-blocking warning, never auto-merged!)
+        dup = conn.execute(
+            "SELECT id, name FROM garments WHERE image_sha256 = ? AND active_status = 'active' LIMIT 1",
+            (proc.sha256,),
+        ).fetchone()
+        g = create_garment(
+            conn,
+            data,
+            image_meta={
+                "original_rel": proc.original_rel,
+                "processed_rel": proc.processed_rel,
+                "thumb_rel": proc.thumb_rel,
+                "method": proc.method,
+                "status": proc.status,
+                "note": proc.note,
+                "sha256": proc.sha256,
+                "dominant_palette": est.dominant_palette,
+            },
+            auto_attrs=auto_attrs,
+            model_revision=est.model_revision,
+            confirmed_fields=confirmed_fields,
+        )
+        if dup:
+            g["duplicate_warning"] = (
+                f"Identical image bytes already exist on '{dup['name']}' (kept separate in case you own two copies)."
+            )
+    return g
+
+
+@app.post("/api/garments/{garment_id}/reprocess")
+def api_reprocess_garment(
+    garment_id: str,
+    prefer_onnx: bool = Query(default=True),
+) -> dict[str, Any]:
+    with db_session() as conn:
+        row = conn.execute(
+            "SELECT image_original_path FROM garments WHERE id = ? AND active_status != 'deleted'",
+            (garment_id,),
+        ).fetchone()
+        if not row:
+            raise HTTPException(status_code=404, detail="Garment not found.")
+        if not row["image_original_path"]:
+            raise HTTPException(status_code=400, detail="No original photo saved for this item.")
+        try:
+            proc_rel, thumb_rel, method, status, note, rgba = reprocess_existing_original(
+                row["image_original_path"], prefer_onnx=prefer_onnx
+            )
+        except InvalidImageError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        est = estimate_garment_attributes(rgba)
+        updated = apply_reprocessed_estimation(
+            conn,
+            garment_id,
+            proc_rel,
+            thumb_rel,
+            method,
+            status,
+            note,
+            est.dominant_palette,
+            est.attributes,
+            est.model_revision,
+        )
+        assert updated is not None
+        return updated
+
+
+@app.patch("/api/garments/{garment_id}")
+def api_update_garment(garment_id: str, payload: GarmentUpdate) -> dict[str, Any]:
+    updates = payload.model_dump(exclude_unset=True)
+    with db_session() as conn:
+        updated = update_garment(conn, garment_id, updates)
+        if not updated:
+            raise HTTPException(status_code=404, detail="Garment not found.")
+        return updated
+
+
+@app.delete("/api/garments/{garment_id}")
+def api_delete_garment(garment_id: str) -> dict[str, Any]:
+    with db_session() as conn:
+        result = soft_delete_garment(conn, garment_id)
+        if not result:
+            raise HTTPException(status_code=404, detail="Garment not found.")
+    return result
+
+
+@app.post("/api/garments/{garment_id}/state", status_code=201)
+def api_add_state_event(garment_id: str, payload: GarmentStateEventCreate) -> dict[str, Any]:
+    with db_session() as conn:
+        ev = add_state_event(
+            conn,
+            garment_id,
+            payload.state,
+            effective_from=payload.effective_from,
+            effective_until=payload.effective_until,
+            note=payload.note,
+        )
+        if not ev:
+            raise HTTPException(status_code=404, detail="Garment not found.")
+        row = conn.execute("SELECT * FROM garments WHERE id = ?", (garment_id,)).fetchone()
+        return {"event": ev, "garment": serialize_garment(conn, row)}
+
+
+# ---------------------------------------------------------------------------
+# Optional Personal Profile & Configurable Scoring Weights
+# ---------------------------------------------------------------------------
+@app.get("/api/profile")
+def api_get_profile() -> dict[str, Any]:
+    with db_session() as conn:
+        r = conn.execute("SELECT * FROM user_profile WHERE id = 1").fetchone()
+        return {
+            "display_name": r["display_name"] or "",
+            "height_cm": r["height_cm"],
+            "optional_measurements": json.loads(r["optional_measurements_json"] or "{}"),
+            "fit_preferences": json.loads(r["fit_preferences_json"] or "[]"),
+            "preferred_colours": json.loads(r["preferred_colours_json"] or "[]"),
+            "disliked_colours": json.loads(r["disliked_colours_json"] or "[]"),
+            "preferred_silhouettes": json.loads(r["preferred_silhouettes_json"] or "[]"),
+            "preferred_styles": json.loads(r["preferred_styles_json"] or "[]"),
+            "preferred_formality": r["preferred_formality"],
+            "comfort_requirements": json.loads(r["comfort_requirements_json"] or "[]"),
+            "disliked_combinations": json.loads(r["disliked_combinations_json"] or "[]"),
+            "lifestyle_notes": r["lifestyle_notes"] or "",
+            "theme": r["theme"] if "theme" in r.keys() and r["theme"] else "light",
+            "updated_at": r["updated_at"],
+        }
+
+
+@app.put("/api/profile")
+def api_update_profile(payload: UserProfileIn) -> dict[str, Any]:
+    now = utc_now_iso()
+    with db_session() as conn:
+        conn.execute(
+            """UPDATE user_profile SET
+                display_name = ?,
+                height_cm = ?,
+                optional_measurements_json = ?,
+                fit_preferences_json = ?,
+                preferred_colours_json = ?,
+                disliked_colours_json = ?,
+                preferred_silhouettes_json = ?,
+                preferred_styles_json = ?,
+                preferred_formality = ?,
+                comfort_requirements_json = ?,
+                disliked_combinations_json = ?,
+                lifestyle_notes = ?,
+                theme = ?,
+                updated_at = ?
+               WHERE id = 1""",
+            (
+                payload.display_name,
+                payload.height_cm,
+                json.dumps(payload.optional_measurements),
+                json.dumps(payload.fit_preferences),
+                json.dumps(payload.preferred_colours),
+                json.dumps(payload.disliked_colours),
+                json.dumps(payload.preferred_silhouettes),
+                json.dumps(payload.preferred_styles),
+                payload.preferred_formality,
+                json.dumps(payload.comfort_requirements),
+                json.dumps([c.model_dump() for c in payload.disliked_combinations]),
+                payload.lifestyle_notes,
+                payload.theme,
+                now,
+            ),
+        )
+    return api_get_profile()
+
+
+@app.get("/api/scoring-config")
+def api_get_scoring_config() -> dict[str, Any]:
+    with db_session() as conn:
+        r = conn.execute("SELECT * FROM scoring_config WHERE id = 1").fetchone()
+        return {
+            "weights": json.loads(r["weights_json"]),
+            "diversity_lambda": float(r["diversity_lambda"]),
+            "updated_at": r["updated_at"],
+            "presets": OCCASION_WEIGHT_PRESETS,
+        }
+
+
+@app.put("/api/scoring-config")
+def api_update_scoring_config(payload: ScoringWeightsIn) -> dict[str, Any]:
+    weights = payload.as_dict()
+    total = sum(weights.values())
+    if total <= 0:
+        raise HTTPException(status_code=400, detail="Weights must sum to a positive number.")
+    # Normalize cleanly to sum to 100
+    norm = {k: round((v / total) * 100.0, 2) for k, v in weights.items()}
+    now = utc_now_iso()
+    with db_session() as conn:
+        conn.execute(
+            "UPDATE scoring_config SET weights_json = ?, diversity_lambda = ?, updated_at = ? WHERE id = 1",
+            (json.dumps(norm), payload.diversity_lambda, now),
+        )
+    return {"weights": norm, "diversity_lambda": payload.diversity_lambda, "updated_at": now}
+
+
+# ---------------------------------------------------------------------------
+# Recommendations, Colour Utility & Saved Outfits / History / Feedback
+# ---------------------------------------------------------------------------
+@app.post("/api/recommendations")
+def api_recommendations(ctx: OutfitContext) -> dict[str, Any]:
+    with db_session() as conn:
+        return generate_recommendations(conn, ctx.model_dump())
+
+
+@app.get("/api/colour/inspect")
+def api_colour_inspect(color: str = Query(..., min_length=1)) -> dict[str, Any]:
+    hx = resolve_garment_color_hex(color, color if color.startswith("#") else "")
+    info = describe_hex(hx) if hx else None
+    if not info:
+        raise HTTPException(status_code=400, detail="Could not resolve colour name or hex.")
+    return info
+
+
+def _serialize_outfit_row(conn, row) -> dict[str, Any]:
+    oid = row["id"]
+    m_rows = conn.execute(
+        """SELECT om.role, om.layer_order, om.wear_mode, om.visibility_fraction,
+                  om.is_missing, om.missing_label, om.garment_id AS member_garment_id,
+                  g.id AS g_id
+           FROM outfit_members om
+           LEFT JOIN garments g ON g.id = om.garment_id AND g.active_status != 'deleted'
+           WHERE om.outfit_id = ?
+           ORDER BY om.layer_order ASC, om.id ASC""",
+        (oid,),
+    ).fetchall()
+    garments = []
+    missing_pieces = []
+    for mr in m_rows:
+        if mr["g_id"] is not None and not mr["is_missing"]:
+            g_full = conn.execute("SELECT * FROM garments WHERE id = ?", (mr["g_id"],)).fetchone()
+            if g_full:
+                g_dict = serialize_garment(conn, g_full)
+                g_dict["member_role"] = mr["role"]
+                g_dict["wear_mode"] = mr["wear_mode"]
+                garments.append(g_dict)
+                continue
+        missing_pieces.append(
+            {
+                "role": mr["role"],
+                "label": mr["missing_label"] or mr["role"],
+            }
+        )
+    return {
+        "id": oid,
+        "title": row["title"],
+        "description": row["description"] or "",
+        "template": row["template"],
+        "context": json.loads(row["context_json"] or "{}"),
+        "score_total": row["score_total"],
+        "evidence_coverage": row["evidence_coverage"],
+        "explanation": json.loads(row["explanation_json"] or "{}"),
+        "is_saved": bool(row["is_saved"]),
+        "is_favourite": bool(row["is_favourite"]),
+        "status": row["status"],
+        "worn_at": row["worn_at"],
+        "garments": garments,
+        "missing_pieces": missing_pieces,
+        "created_at": row["created_at"],
+        "updated_at": row["updated_at"],
+    }
+
+
+@app.get("/api/outfits")
+def api_list_outfits(
+    favourite_only: bool = Query(default=False),
+    status: str = Query(default=""),
+) -> dict[str, Any]:
+    with db_session() as conn:
+        clauses = ["1=1"]
+        params: list[Any] = []
+        if favourite_only:
+            clauses.append("is_favourite = 1")
+        if status:
+            clauses.append("status = ?")
+            params.append(status)
+        rows = conn.execute(
+            f"SELECT * FROM outfits WHERE {' AND '.join(clauses)} ORDER BY updated_at DESC",
+            params,
+        ).fetchall()
+        items = [_serialize_outfit_row(conn, r) for r in rows]
+    return {"count": len(items), "items": items}
+
+
+@app.post("/api/outfits", status_code=201)
+def api_save_outfit(payload: SavedOutfitCreate) -> dict[str, Any]:
+    oid = f"o_{uuid.uuid4().hex[:12]}"
+    now = utc_now_iso()
+    worn_at = now if payload.status == "worn" else None
+
+    with db_session() as conn:
+        # Validate every garment exists
+        g_rows = {}
+        for gid in payload.garment_ids:
+            r = conn.execute(
+                "SELECT id, role FROM garments WHERE id = ? AND active_status != 'deleted'",
+                (gid,),
+            ).fetchone()
+            if not r:
+                raise HTTPException(status_code=400, detail=f"Garment '{gid}' does not exist.")
+            g_rows[gid] = r["role"]
+
+        conn.execute(
+            """INSERT INTO outfits (
+                id, title, description, template, context_json, score_total, evidence_coverage,
+                explanation_json, is_saved, is_favourite, status, worn_at, created_at, updated_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?, ?)""",
+            (
+                oid,
+                payload.title.strip(),
+                payload.description.strip(),
+                payload.template,
+                json.dumps(payload.context),
+                payload.score_total,
+                payload.evidence_coverage,
+                json.dumps(payload.explanation),
+                1 if payload.is_favourite else 0,
+                payload.status,
+                worn_at,
+                now,
+                now,
+            ),
+        )
+        for idx, gid in enumerate(payload.garment_ids):
+            conn.execute(
+                """INSERT INTO outfit_members
+                   (outfit_id, garment_id, role, layer_order, wear_mode, visibility_fraction)
+                   VALUES (?, ?, ?, ?, 'standard', 1.0)""",
+                (oid, gid, g_rows[gid], idx + 1),
+            )
+        if payload.status == "worn":
+            conn.execute(
+                """INSERT INTO outfit_feedback
+                   (outfit_id, garment_ids_json, occasion, feedback_type, reason, context_snapshot_json, is_undone, created_at)
+                   VALUES (?, ?, ?, 'worn', 'Logged worn', ?, 0, ?)""",
+                (oid, json.dumps(payload.garment_ids), payload.context.get("occasion", ""), json.dumps(payload.context), now),
+            )
+        saved = conn.execute("SELECT * FROM outfits WHERE id = ?", (oid,)).fetchone()
+        return _serialize_outfit_row(conn, saved)
+
+
+@app.patch("/api/outfits/{outfit_id}")
+def api_update_outfit(outfit_id: str, payload: SavedOutfitUpdate) -> dict[str, Any]:
+    now = utc_now_iso()
+    updates = payload.model_dump(exclude_unset=True)
+    with db_session() as conn:
+        row = conn.execute("SELECT * FROM outfits WHERE id = ?", (outfit_id,)).fetchone()
+        if not row:
+            raise HTTPException(status_code=404, detail="Saved outfit not found.")
+        sets = ["updated_at = ?"]
+        params: list[Any] = [now]
+        if "title" in updates and updates["title"] is not None:
+            sets.append("title = ?")
+            params.append(updates["title"].strip())
+        if "description" in updates and updates["description"] is not None:
+            sets.append("description = ?")
+            params.append(updates["description"].strip())
+        if "is_favourite" in updates and updates["is_favourite"] is not None:
+            sets.append("is_favourite = ?")
+            params.append(1 if updates["is_favourite"] else 0)
+        if "status" in updates and updates["status"] is not None:
+            sets.append("status = ?")
+            params.append(updates["status"])
+            if updates["status"] == "worn":
+                sets.append("worn_at = ?")
+                params.append(now)
+            elif updates["status"] != "worn" and row["status"] == "worn":
+                sets.append("worn_at = NULL")
+        params.append(outfit_id)
+        conn.execute(f"UPDATE outfits SET {', '.join(sets)} WHERE id = ?", params)
+        updated = conn.execute("SELECT * FROM outfits WHERE id = ?", (outfit_id,)).fetchone()
+        return _serialize_outfit_row(conn, updated)
+
+
+@app.delete("/api/outfits/{outfit_id}")
+def api_delete_outfit(outfit_id: str) -> dict[str, Any]:
+    with db_session() as conn:
+        cur = conn.execute("DELETE FROM outfits WHERE id = ?", (outfit_id,))
+        if cur.rowcount == 0:
+            raise HTTPException(status_code=404, detail="Saved outfit not found.")
+    return {"deleted": True, "id": outfit_id}
+
+
+@app.post("/api/feedback", status_code=201)
+def api_create_feedback(payload: FeedbackCreate) -> dict[str, Any]:
+    now = utc_now_iso()
+    with db_session() as conn:
+        cur = conn.execute(
+            """INSERT INTO outfit_feedback
+               (outfit_id, garment_ids_json, occasion, feedback_type, reason, context_snapshot_json, is_undone, created_at)
+               VALUES (?, ?, ?, ?, ?, ?, 0, ?)""",
+            (
+                payload.outfit_id,
+                json.dumps(payload.garment_ids),
+                payload.occasion,
+                payload.feedback_type,
+                payload.reason,
+                json.dumps(payload.context_snapshot),
+                now,
+            ),
+        )
+        row = conn.execute("SELECT * FROM outfit_feedback WHERE id = ?", (cur.lastrowid,)).fetchone()
+    return dict(row)
+
+
+@app.post("/api/feedback/{feedback_id}/undo")
+def api_undo_feedback(feedback_id: int) -> dict[str, Any]:
+    with db_session() as conn:
+        cur = conn.execute(
+            "UPDATE outfit_feedback SET is_undone = 1 WHERE id = ?",
+            (feedback_id,),
+        )
+        if cur.rowcount == 0:
+            raise HTTPException(status_code=404, detail="Feedback record not found.")
+    return {"undone": True, "id": feedback_id}
+
+
+@app.get("/api/feedback")
+def api_list_feedback() -> dict[str, Any]:
+    with db_session() as conn:
+        rows = conn.execute(
+            "SELECT * FROM outfit_feedback WHERE is_undone = 0 ORDER BY id DESC LIMIT 50"
+        ).fetchall()
+    return {"items": [dict(r) for r in rows]}
+
+
+# ---------------------------------------------------------------------------
+# Optional Wishlist (never pushed automatically!)
+# ---------------------------------------------------------------------------
+@app.get("/api/wishlist")
+def api_list_wishlist() -> dict[str, Any]:
+    with db_session() as conn:
+        rows = conn.execute("SELECT * FROM wishlist_items ORDER BY is_acquired ASC, created_at DESC").fetchall()
+        items = [
+            {
+                **dict(r),
+                "suggested_colours": json.loads(r["suggested_colours_json"] or "[]"),
+                "is_acquired": bool(r["is_acquired"]),
+            }
+            for r in rows
+        ]
+    return {"items": items}
+
+
+@app.post("/api/wishlist", status_code=201)
+def api_add_wishlist(payload: WishlistItemCreate) -> dict[str, Any]:
+    wid = f"w_{uuid.uuid4().hex[:10]}"
+    now = utc_now_iso()
+    with db_session() as conn:
+        conn.execute(
+            """INSERT INTO wishlist_items
+               (id, role_category, description, suggested_colours_json, occasion, reason, priority, is_acquired, created_at)
+               VALUES (?, ?, ?, ?, ?, ?, ?, 0, ?)""",
+            (
+                wid,
+                payload.role_category,
+                payload.description,
+                json.dumps(payload.suggested_colours),
+                payload.occasion,
+                payload.reason,
+                payload.priority,
+                now,
+            ),
+        )
+        row = conn.execute("SELECT * FROM wishlist_items WHERE id = ?", (wid,)).fetchone()
+    return {
+        **dict(row),
+        "suggested_colours": json.loads(row["suggested_colours_json"] or "[]"),
+        "is_acquired": bool(row["is_acquired"]),
+    }
+
+
+@app.patch("/api/wishlist/{item_id}")
+def api_update_wishlist(item_id: str, payload: WishlistItemUpdate) -> dict[str, Any]:
+    updates = payload.model_dump(exclude_unset=True)
+    with db_session() as conn:
+        row = conn.execute("SELECT * FROM wishlist_items WHERE id = ?", (item_id,)).fetchone()
+        if not row:
+            raise HTTPException(status_code=404, detail="Wishlist item not found.")
+        sets = []
+        params: list[Any] = []
+        if "is_acquired" in updates and updates["is_acquired"] is not None:
+            sets.append("is_acquired = ?")
+            params.append(1 if updates["is_acquired"] else 0)
+        if "priority" in updates and updates["priority"] is not None:
+            sets.append("priority = ?")
+            params.append(updates["priority"])
+        if "description" in updates and updates["description"] is not None:
+            sets.append("description = ?")
+            params.append(updates["description"])
+        if sets:
+            params.append(item_id)
+            conn.execute(f"UPDATE wishlist_items SET {', '.join(sets)} WHERE id = ?", params)
+        r = conn.execute("SELECT * FROM wishlist_items WHERE id = ?", (item_id,)).fetchone()
+    return {
+        **dict(r),
+        "suggested_colours": json.loads(r["suggested_colours_json"] or "[]"),
+        "is_acquired": bool(r["is_acquired"]),
+    }
+
+
+@app.delete("/api/wishlist/{item_id}")
+def api_delete_wishlist(item_id: str) -> dict[str, Any]:
+    with db_session() as conn:
+        cur = conn.execute("DELETE FROM wishlist_items WHERE id = ?", (item_id,))
+        if cur.rowcount == 0:
+            raise HTTPException(status_code=404, detail="Wishlist item not found.")
+    return {"deleted": True, "id": item_id}
+
+
+# ---------------------------------------------------------------------------
+# Weekly Planner
+# ---------------------------------------------------------------------------
+@app.get("/api/planner")
+def api_list_planner(
+    start: str = Query(default=""),
+    end: str = Query(default=""),
+) -> dict[str, Any]:
+    with db_session() as conn:
+        clauses = ["1=1"]
+        params: list[Any] = []
+        if start:
+            clauses.append("plan_date >= ?")
+            params.append(start)
+        if end:
+            clauses.append("plan_date <= ?")
+            params.append(end)
+        rows = conn.execute(
+            f"SELECT * FROM planner_entries WHERE {' AND '.join(clauses)} ORDER BY plan_date ASC",
+            params,
+        ).fetchall()
+        items = []
+        for r in rows:
+            outfit_obj = None
+            if r["outfit_id"]:
+                o_row = conn.execute("SELECT * FROM outfits WHERE id = ?", (r["outfit_id"],)).fetchone()
+                if o_row:
+                    outfit_obj = _serialize_outfit_row(conn, o_row)
+            items.append(
+                {
+                    "plan_date": r["plan_date"],
+                    "outfit_id": r["outfit_id"],
+                    "note": r["note"] or "",
+                    "updated_at": r["updated_at"],
+                    "outfit": outfit_obj,
+                }
+            )
+    return {"items": items}
+
+
+@app.put("/api/planner/{plan_date}")
+def api_upsert_planner(plan_date: str, payload: PlannerEntryUpsert) -> dict[str, Any]:
+    now = utc_now_iso()
+    with db_session() as conn:
+        if payload.outfit_id:
+            ok = conn.execute("SELECT 1 FROM outfits WHERE id = ?", (payload.outfit_id,)).fetchone()
+            if not ok:
+                raise HTTPException(status_code=400, detail="Outfit not found.")
+        conn.execute(
+            """INSERT INTO planner_entries (plan_date, outfit_id, note, updated_at)
+               VALUES (?, ?, ?, ?)
+               ON CONFLICT(plan_date) DO UPDATE SET
+                   outfit_id = excluded.outfit_id,
+                   note = excluded.note,
+                   updated_at = excluded.updated_at""",
+            (plan_date, payload.outfit_id, payload.note.strip(), now),
+        )
+        r = conn.execute("SELECT * FROM planner_entries WHERE plan_date = ?", (plan_date,)).fetchone()
+        outfit_obj = None
+        if r["outfit_id"]:
+            o_row = conn.execute("SELECT * FROM outfits WHERE id = ?", (r["outfit_id"],)).fetchone()
+            if o_row:
+                outfit_obj = _serialize_outfit_row(conn, o_row)
+        return {
+            "plan_date": r["plan_date"],
+            "outfit_id": r["outfit_id"],
+            "note": r["note"] or "",
+            "updated_at": r["updated_at"],
+            "outfit": outfit_obj,
+        }
+
+
+@app.delete("/api/planner/{plan_date}")
+def api_delete_planner(plan_date: str) -> dict[str, Any]:
+    with db_session() as conn:
+        cur = conn.execute("DELETE FROM planner_entries WHERE plan_date = ?", (plan_date,))
+        if cur.rowcount == 0:
+            raise HTTPException(status_code=404, detail="Planner entry not found.")
+    return {"deleted": True, "plan_date": plan_date}
+
+
+# ---------------------------------------------------------------------------
+# Starter Sample Loader, Exports (JSON & ZIP w/ Images), & Selective Erase
+# ---------------------------------------------------------------------------
+@app.post("/api/seed-sample")
+def api_seed_sample() -> dict[str, Any]:
+    with db_session() as conn:
+        return load_sample_wardrobe(conn)
+
+
+@app.get("/api/export")
+def api_export_backup() -> JSONResponse:
+    with db_session() as conn:
+        manifest = export_wardrobe_manifest(conn)
+    return JSONResponse(
+        content=manifest,
+        headers={"Content-Disposition": 'attachment; filename="wardrove_backup.json"'},
+    )
+
+
+@app.get("/api/export/zip")
+def api_export_zip() -> Response:
+    with db_session() as conn:
+        zip_bytes = export_wardrobe_zip_bytes(conn)
+    return Response(
+        content=zip_bytes,
+        media_type="application/zip",
+        headers={"Content-Disposition": 'attachment; filename="wardrove_backup.zip"'},
+    )
+
+
+@app.post("/api/erase/preview")
+def api_erase_preview(payload: EraseSelection) -> dict[str, Any]:
+    with db_session() as conn:
+        return preview_erase(conn, payload.model_dump())
+
+
+@app.post("/api/erase")
+def api_erase_execute(payload: EraseExecuteRequest) -> dict[str, Any]:
+    with db_session() as conn:
+        return execute_erase(conn, payload.model_dump())

@@ -1,0 +1,93 @@
+[
+  {
+    "file": "blue_khadi_kurta.jpg",
+    "name": "Blue Khadi Kurta",
+    "category": "kurta",
+    "formality": 3,
+    "occasions": "college,office,family_event,casual"
+  },
+  {
+    "file": "kurta_cream.jpg",
+    "name": "Traditional Kurta",
+    "category": "kurta",
+    "formality": 3,
+    "occasions": "family_event,wedding,casual"
+  },
+  {
+    "file": "chino_pants.jpg",
+    "name": "Chino Trousers",
+    "category": "chinos",
+    "formality": 3,
+    "occasions": "college,office,casual,interview"
+  },
+  {
+    "file": "blue_business_shirt.jpg",
+    "name": "Blue Business Shirt",
+    "category": "shirt",
+    "formality": 4,
+    "occasions": "office,interview,college"
+  },
+  {
+    "file": "classic_blazer.jpg",
+    "name": "Tailored Blazer",
+    "category": "blazer",
+    "formality": 4,
+    "occasions": "office,interview,wedding,party"
+  },
+  {
+    "file": "leather_jacket.jpg",
+    "name": "Leather Jacket",
+    "category": "jacket",
+    "formality": 3,
+    "occasions": "casual,date,party,travel"
+  },
+  {
+    "file": "knit_sweater.jpg",
+    "name": "Knit Sweater",
+    "category": "sweater",
+    "formality": 2,
+    "occasions": "casual,college,travel,everyday"
+  },
+  {
+    "file": "classic_dress.jpg",
+    "name": "Structured Dress",
+    "category": "dress",
+    "formality": 3,
+    "occasions": "date,party,office,family_event"
+  },
+  {
+    "file": "woven_dupatta.jpg",
+    "name": "Woven Dupatta",
+    "category": "dupatta",
+    "formality": 4,
+    "occasions": "wedding,family_event,party"
+  },
+  {
+    "file": "white_shoes.jpg",
+    "name": "White Casual Shoes",
+    "category": "sneakers",
+    "formality": 2,
+    "occasions": "casual,everyday,college,travel"
+  },
+  {
+    "file": "canvas_sneakers.jpg",
+    "name": "Canvas Low Sneakers",
+    "category": "sneakers",
+    "formality": 2,
+    "occasions": "casual,everyday,college,travel"
+  },
+  {
+    "file": "lake_blue_loafers.jpg",
+    "name": "Lake Blue Loafers",
+    "category": "loafers",
+    "formality": 4,
+    "occasions": "office,date,party,college"
+  },
+  {
+    "file": "black_loafers.jpg",
+    "name": "Black Leather Loafers",
+    "category": "loafers",
+    "formality": 4,
+    "occasions": "office,interview,college,wedding"
+  }
+]

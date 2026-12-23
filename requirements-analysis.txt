@@ -1,0 +1,4 @@
+# Optional exploratory data analysis dependencies (kept separate from runtime backend/requirements.txt)
+pandas>=2.2.0
+matplotlib>=3.9.0
+nbformat>=5.10.0
