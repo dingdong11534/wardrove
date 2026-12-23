@@ -1,0 +1,14 @@
+dataset,dimension,metric_definition,measured_value,denominator_or_scope,status,notes
+source_inventory.csv,Completeness,Non-empty cells / total cells,100.0%,315 rows x 19 cols,pass,No blank cells; note 'undated / rolling' strings count as populated placeholders.
+source_inventory.csv,Timeliness,Rows with explicit publication date (excluding 'undated / rolling'),103/315 (32.7%),315 sources,warning,"Store listings, policies, and GitHub branches are rolling resources without fixed publication dates."
+source_inventory.csv,Accuracy / Reliability,Sources rated high or medium reliability (primary/opened/sections),165/315 (52.4%),315 sources,warning,"Remaining records rely on abstracts, snippets, or self-reported store reviews."
+source_inventory.csv,Uniqueness,Unique reference URLs / total rows,315/315 (100.0%),315 sources,pass,"Deduplicated across Astra ledger, continuation addendum, and SOURCES.md."
+source_inventory.csv,Uniqueness,Unique source IDs / total rows,315/315 (100.0%),315 sources,pass,Primary key uniqueness verified.
+source_inventory.csv,Validity,URLs matching http(s):// prefix,315/315 (100.0%),315 sources,pass,Format check only; live link reachability can drift over time.
+source_inventory.csv,Traceability,Rows linked to origin_collection and product_application/notes,315/315 (100.0%),315 sources,pass,Preserves Astra IDs and continuation addendum IDs verbatim.
+recommendation_factors.csv,Completeness,Non-empty cells / total cells,100.0%,40 rows x 11 cols,pass,"Every factor specifies type, status, source reference, and limitations."
+recommendation_factors.csv,Consistency,Distinct factor_name / total rows,40/40 (100.0%),40 factors,pass,Zero duplicate factor definitions.
+recommendation_factors.csv,Traceability,"Factors referencing research docs, code, or test fixtures",40/40 (100.0%),40 factors,pass,Maps directly to Wardrove-research/ notes and backend/app/ code.
+recommendation_factors.csv,Validity (Implementation),Implemented factors vs total catalogued factors,28/40 (70.0%),40 factors,info,"28 implemented; remaining are partial, proposed, or evidence-rejected."
+recommendation_factors.csv,Accuracy (Empirical Test),Factors covered by automated unit/smoke tests,25/40 (62.5%),40 factors,warning,"Unit tests verify deterministic logic, NOT real-world user preference accuracy."
+backend/data/wardrobe.db,Consistency / Retention,Soft-deleted garments retaining media files on disk,5 retained,11 active garments; 5 soft-deleted garment(s) still retain media files on disk,warning,Tombstone soft delete leaves files until explicit selective Erase or cleanup job.
