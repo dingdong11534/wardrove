@@ -25,9 +25,9 @@ Desk screening of **9 active wardrobe apps** and **180 coded public review cards
 
 ## 3. Live Demonstration
 
-- **Frontend (Vercel Production):** **https://wardrove.vercel.app** (HTTP/2, `bom1` edge, security headers enabled, auto-deploys from `main`).
-- **Backend (Render Blueprint Ready):** [`render.yaml`](render.yaml) + [`backend/Dockerfile`](backend/Dockerfile) are ready for Render Free (`$0/mo`, pre-baked 16 MB `u2netp-onnx` CC/PD demo seed bundle, structured JSON stdout logging with `X-Request-ID`). Until the Render service is connected via `VITE_API_BASE` in Vercel, the hosted frontend cleanly displays its offline/unconnected state.
-- **Deployment & Hosting Notes:** [`docs/DEPLOYMENT.md`](docs/DEPLOYMENT.md) covers architecture limits (ephemeral Free container disk vs paid persistent disk), logging setup, and verification status.
+- **Full-Stack App (Vercel Production — Services Beta):** **https://wardrove.vercel.app** (React/Vite frontend + Python 3.12 FastAPI backend unified on one origin via [`vercel.json`](vercel.json), zero CORS issues, structured JSON stdout logs connected to Vercel Runtime Logs, auto-deploys from `main`).
+- **Live Cloud Demo Caveats:** The hosted Vercel deployment uses ephemeral per-instance `/tmp` SQLite storage seeded on cold start with the 11 CC/PD Wikimedia Commons sample garments (`border-lab-fallback` cutout, since `*.onnx` weights are excluded from Git), and serverless request bodies cap at `4.5 MB`. **Changes made in the cloud demo do not persist permanently across cold starts or separate instances.** For permanent personal use, run locally (`./start.sh`) or deploy the included [`render.yaml`](render.yaml) + [`backend/Dockerfile`](backend/Dockerfile) with a persistent disk (`$0.25/GB/mo` on paid Render compute).
+- **Deployment & Logging Details:** [`docs/DEPLOYMENT.md`](docs/DEPLOYMENT.md).
 
 ## 4. Application Screenshots
 
