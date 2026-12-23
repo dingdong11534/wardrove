@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import shutil
 import uuid
 from contextlib import asynccontextmanager
 from typing import Any
@@ -14,7 +15,11 @@ from fastapi.responses import FileResponse, JSONResponse, Response
 from .config import (
     CATEGORY_ROLES,
     CORS_ORIGINS,
+    DATA_DIR,
+    DB_PATH,
     DEFAULT_WEIGHTS,
+    DEMO_AUTOSEED,
+    DEMO_SEED_DIR,
     MODEL_PATH,
     OCCASION_WEIGHT_PRESETS,
     ensure_dirs,
@@ -59,9 +64,25 @@ from .services.wardrobe_service import (
 from .seed_data import load_sample_wardrobe
 
 
+def _seed_demo_if_empty() -> None:
+    """Restore pre-baked CC/PD Wikimedia sample catalogue on a fresh ephemeral disk."""
+    if not DEMO_AUTOSEED or DB_PATH.exists():
+        return
+    seed_db = DEMO_SEED_DIR / "wardrobe.db"
+    seed_media = DEMO_SEED_DIR / "media"
+    if not seed_db.is_file():
+        return
+    DATA_DIR.mkdir(parents=True, exist_ok=True)
+    shutil.copy2(seed_db, DB_PATH)
+    if seed_media.is_dir():
+        target_media = DATA_DIR / "media"
+        shutil.copytree(seed_media, target_media, dirs_exist_ok=True)
+
+
 @asynccontextmanager
 async def lifespan(_: FastAPI):
     ensure_dirs()
+    _seed_demo_if_empty()
     init_db()
     yield
 
@@ -88,6 +109,7 @@ def health() -> dict[str, Any]:
         "version": "0.1.0",
         "onnx_model_present": MODEL_PATH.exists(),
         "onnx_model_name": MODEL_PATH.name,
+        "demo_autoseed": DEMO_AUTOSEED,
         "categories": sorted(CATEGORY_ROLES.keys()),
     }
 

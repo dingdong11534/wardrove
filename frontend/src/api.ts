@@ -12,7 +12,25 @@ import type {
   WishlistItem,
 } from "./types";
 
-const API_BASE = (import.meta.env.VITE_API_BASE as string | undefined) || "";
+const API_BASE = ((import.meta.env.VITE_API_BASE as string | undefined) || "").replace(/\/+$/, "");
+
+function prefixMediaUrls<T>(value: T): T {
+  if (!API_BASE) return value;
+  if (typeof value === "string") {
+    return (value.startsWith("/media/") ? `${API_BASE}${value}` : value) as T;
+  }
+  if (Array.isArray(value)) {
+    return value.map((item) => prefixMediaUrls(item)) as T;
+  }
+  if (value && typeof value === "object") {
+    const out: Record<string, unknown> = {};
+    for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
+      out[k] = prefixMediaUrls(v);
+    }
+    return out as T;
+  }
+  return value;
+}
 
 export class ApiError extends Error {
   status: number;
@@ -31,7 +49,9 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
     res = await fetch(`${API_BASE}${path}`, init);
   } catch {
     throw new ApiError(
-      "Could not reach the local server. Start the backend on port 8000 and retry.",
+      API_BASE
+        ? "Could not reach the backend server. It may be waking up; retry in a moment."
+        : "Could not reach the local server. Start the backend on port 8000 and retry.",
       0,
       true
     );
@@ -48,7 +68,7 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
     }
     throw new ApiError(message, res.status, false);
   }
-  return (await res.json()) as T;
+  return prefixMediaUrls((await res.json()) as T);
 }
 
 export interface UploadProgressCallbacks {
@@ -94,7 +114,7 @@ function uploadGarmentWithProgress(
     xhr.onload = () => {
       if (xhr.status >= 200 && xhr.status < 300) {
         try {
-          resolve(JSON.parse(xhr.responseText) as Garment);
+          resolve(prefixMediaUrls(JSON.parse(xhr.responseText) as Garment));
         } catch {
           reject(new ApiError("Server returned unreadable data. Try uploading again.", xhr.status));
         }
@@ -116,7 +136,12 @@ function uploadGarmentWithProgress(
 
 export const api = {
   health: () =>
-    request<{ status: string; onnx_model_present: boolean; onnx_model_name: string }>("/api/health"),
+    request<{
+      status: string;
+      onnx_model_present: boolean;
+      onnx_model_name: string;
+      demo_autoseed?: boolean;
+    }>("/api/health"),
 
   listGarments: (params?: { search?: string; category?: string; state?: string; color?: string; occasion?: string }) => {
     const qs = new URLSearchParams();

@@ -1,0 +1,35 @@
+# Render Blueprint for Wardrobe Intelligence backend (FastAPI + SQLite + u2netp.onnx)
+# Free tier ($0/mo): ephemeral container disk — auto-seeds the 11 CC/PD sample garments
+# from /opt/demo_seed on cold start; user edits reset when the free instance sleeps/restarts.
+# Upgrade path: switch `plan: starter` and uncomment `disk:` below for true persistence ($0.25/GB/mo).
+
+services:
+  - type: web
+    name: wardrove-api
+    runtime: docker
+    plan: free
+    region: singapore
+    rootDir: backend
+    dockerfilePath: ./Dockerfile
+    healthCheckPath: /api/health
+    autoDeploy: true
+    envVars:
+      - key: WARDROBE_DATA_DIR
+        value: /app/data
+      - key: WARDROBE_DEMO_AUTOSEED
+        value: "true"
+      - key: WARDROBE_DEMO_SEED_DIR
+        value: /opt/demo_seed
+      - key: WARDROBE_ENABLE_ONNX_BG
+        value: "true"
+      - key: WARDROBE_MAX_UPLOAD_BYTES
+        value: "15728640"
+      - key: WARDROBE_MAX_IMAGE_PIXELS
+        value: "32000000"
+      # Set this in Render Dashboard to your exact Vercel frontend origin (comma-separated if multiple)
+      - key: WARDROBE_CORS_ORIGINS
+        value: ""
+    # disk:
+    #   name: wardrove-data
+    #   mountPath: /app/data
+    #   sizeGB: 1

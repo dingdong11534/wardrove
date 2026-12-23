@@ -32,12 +32,27 @@ MAX_IMAGE_PIXELS = int(os.environ.get("WARDROBE_MAX_IMAGE_PIXELS", 32_000_000))
 ALLOWED_EXTENSIONS = {".jpg", ".jpeg", ".png", ".webp", ".bmp", ".tif", ".tiff"}
 ALLOWED_FORMATS = {"JPEG", "PNG", "WEBP", "BMP", "TIFF"}
 
-CORS_ORIGINS = [
+_DEFAULT_CORS_ORIGINS = [
     "http://127.0.0.1:5173",
     "http://localhost:5173",
     "http://127.0.0.1:4173",
     "http://localhost:4173",
 ]
+_EXTRA_CORS = [
+    o.strip().rstrip("/")
+    for o in os.environ.get("WARDROBE_CORS_ORIGINS", "").split(",")
+    if o.strip()
+]
+CORS_ORIGINS = list(dict.fromkeys(_DEFAULT_CORS_ORIGINS + _EXTRA_CORS))
+
+DEMO_AUTOSEED = os.environ.get("WARDROBE_DEMO_AUTOSEED", "false").lower() in (
+    "1",
+    "true",
+    "yes",
+)
+DEMO_SEED_DIR = Path(
+    os.environ.get("WARDROBE_DEMO_SEED_DIR", "/opt/demo_seed")
+).resolve()
 
 # Extensible category metadata: maps each category to a structural role.
 CATEGORY_ROLES: dict[str, str] = {
