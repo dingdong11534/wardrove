@@ -1,10 +1,12 @@
 import React, { useRef, useState } from "react";
 import { motion } from "motion/react";
-import { Camera, Upload, RotateCcw } from "lucide-react";
+import { Camera, RotateCcw, Upload } from "lucide-react";
 import { api, ApiError } from "../api";
 import { CATEGORIES, FITS, PATTERNS, formatLabel } from "../constants";
 import type { Garment } from "../types";
-import { CheckmarkDraw, ENTER_EASE, StateNotice, TextDecodeValue } from "../components/Shared";
+import { BASE_DURATIONS, ENTER_EASE, scaleDuration, useMotionScale } from "../motion";
+import { CheckmarkDraw, StateNotice, TextDecodeValue } from "../components/Shared";
+import { ProgressButton } from "../components/ActionControls";
 
 interface QueueItem {
   localId: string;
@@ -23,6 +25,7 @@ interface QueueItem {
   fabric: string;
   formality: number;
   savedGarment: Garment | null;
+  savePhase: "idle" | "progress" | "done";
   decodeKey: number;
 }
 
@@ -39,6 +42,7 @@ export const AddItemScreen: React.FC<Props> = ({
   onDone,
   notify,
 }) => {
+  const scale = useMotionScale();
   const fileInputRef = useRef<HTMLInputElement>(null);
   const cameraInputRef = useRef<HTMLInputElement>(null);
   const [queue, setQueue] = useState<QueueItem[]>([]);
@@ -48,9 +52,14 @@ export const AddItemScreen: React.FC<Props> = ({
   const [manualColor, setManualColor] = useState("");
   const [manualFit, setManualFit] = useState("regular");
   const [manualFormality, setManualFormality] = useState(2);
-  const [manualBusy, setManualBusy] = useState(false);
+  const [manualPhase, setManualPhase] = useState<"idle" | "progress" | "done">("idle");
   const [manualError, setManualError] = useState("");
-  const [manualSaved, setManualSaved] = useState(false);
+
+  const patchItem = (localId: string, patch: Partial<QueueItem>) => {
+    setQueue((prev) =>
+      prev.map((item) => (item.localId === localId ? { ...item, ...patch } : item))
+    );
+  };
 
   const enqueueFiles = (list: FileList | null) => {
     if (!list || list.length === 0) return;
@@ -71,19 +80,13 @@ export const AddItemScreen: React.FC<Props> = ({
       fabric: "",
       formality: 2,
       savedGarment: null,
+      savePhase: "idle",
       decodeKey: 0,
     }));
     setQueue((prev) => [...prev, ...additions]);
-    // Begin processing each uploaded photo immediately in the background
     for (const item of additions) {
       void uploadSingle(item);
     }
-  };
-
-  const patchItem = (localId: string, patch: Partial<QueueItem>) => {
-    setQueue((prev) =>
-      prev.map((item) => (item.localId === localId ? { ...item, ...patch } : item))
-    );
   };
 
   const uploadSingle = async (item: QueueItem, overrideRemoveBg?: boolean) => {
@@ -109,16 +112,10 @@ export const AddItemScreen: React.FC<Props> = ({
     try {
       const saved = await api.uploadGarment(fd, {
         onBytesProgress: (loaded, total) => {
-          patchItem(item.localId, {
-            phase: "uploading",
-            bytesLoaded: loaded,
-            bytesTotal: total,
-          });
+          patchItem(item.localId, { phase: "uploading", bytesLoaded: loaded, bytesTotal: total });
         },
         onProcessingStart: () => {
-          patchItem(item.localId, {
-            phase: useBg ? "removing_bg" : "uploading",
-          });
+          patchItem(item.localId, { phase: useBg ? "removing_bg" : "uploading" });
         },
       });
       patchItem(item.localId, {
@@ -170,6 +167,7 @@ export const AddItemScreen: React.FC<Props> = ({
 
   const saveEdits = async (item: QueueItem) => {
     if (!item.savedGarment) return;
+    patchItem(item.localId, { savePhase: "progress" });
     try {
       const updated = await api.updateGarment(item.savedGarment.id, {
         name: item.name.trim() || item.savedGarment.name,
@@ -180,11 +178,13 @@ export const AddItemScreen: React.FC<Props> = ({
         fabric: item.fabric.trim(),
         formality: item.formality,
       });
-      patchItem(item.localId, { savedGarment: updated });
+      patchItem(item.localId, { savedGarment: updated, savePhase: "done" });
       onItemSaved(updated);
       notify(`Changes saved for ${updated.name}`);
+      window.setTimeout(() => patchItem(item.localId, { savePhase: "idle" }), 1400);
     } catch (err) {
       patchItem(item.localId, {
+        savePhase: "idle",
         error: err instanceof Error ? err.message : "Could not save edits. Retry in a moment.",
       });
     }
@@ -192,9 +192,8 @@ export const AddItemScreen: React.FC<Props> = ({
 
   const handleManualSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    setManualBusy(true);
+    setManualPhase("progress");
     setManualError("");
-    setManualSaved(false);
     try {
       const nameVal =
         manualName.trim() ||
@@ -207,18 +206,25 @@ export const AddItemScreen: React.FC<Props> = ({
         formality: manualFormality,
       });
       onItemSaved(created);
-      setManualSaved(true);
+      setManualPhase("done");
       setManualName("");
       setManualColor("");
       notify(`Item added: ${created.name}`);
+      window.setTimeout(() => setManualPhase("idle"), 1600);
     } catch (err) {
+      setManualPhase("idle");
       setManualError(
         err instanceof Error ? err.message : "Could not save item. Check the server and retry."
       );
-    } finally {
-      setManualBusy(false);
     }
   };
+
+  const activeUpload = queue.find((q) => q.phase === "uploading" || q.phase === "removing_bg");
+  const activePct = activeUpload
+    ? activeUpload.phase === "removing_bg"
+      ? 1
+      : activeUpload.bytesLoaded / Math.max(1, activeUpload.bytesTotal)
+    : 0;
 
   return (
     <section className="upload-layout" aria-labelledby="add-heading">
@@ -245,7 +251,6 @@ export const AddItemScreen: React.FC<Props> = ({
         />
       )}
 
-      {/* Upload dropzone + camera (non-nested interactive controls) */}
       <div
         className="upload-zone"
         onDragOver={(e) => e.preventDefault()}
@@ -256,7 +261,6 @@ export const AddItemScreen: React.FC<Props> = ({
       >
         <input
           id="batch-file-input"
-          name="garment-files"
           ref={fileInputRef}
           type="file"
           accept="image/*"
@@ -269,7 +273,6 @@ export const AddItemScreen: React.FC<Props> = ({
         />
         <input
           id="camera-file-input"
-          name="garment-camera"
           ref={cameraInputRef}
           type="file"
           accept="image/*"
@@ -289,15 +292,25 @@ export const AddItemScreen: React.FC<Props> = ({
           Batch upload supported for JPG, PNG, WebP, BMP, and TIFF up to 15 MB each.
         </p>
         <div className="row-12" style={{ marginTop: 8, justifyContent: "center" }}>
-          <button
-            type="button"
-            className="btn btn-primary"
+          <ProgressButton
+            phase={
+              activeUpload
+                ? "progress"
+                : queue.some((q) => q.phase === "done")
+                ? "done"
+                : "idle"
+            }
+            progress={activeUpload ? activePct : 0}
+            idleLabel="Upload photos"
+            progressLabel={
+              activeUpload?.phase === "removing_bg"
+                ? "Removing background"
+                : `Uploading ${Math.round(activePct * 100)}%`
+            }
+            doneLabel="Upload more"
             disabled={isOffline}
             onClick={() => fileInputRef.current?.click()}
-          >
-            <Upload size={16} aria-hidden="true" />
-            <span>Upload photos</span>
-          </button>
+          />
           <button
             type="button"
             className="btn"
@@ -310,7 +323,6 @@ export const AddItemScreen: React.FC<Props> = ({
         </div>
       </div>
 
-      {/* Processing Queue */}
       {queue.length > 0 && (
         <div className="stack-4" aria-label="Uploaded items queue">
           <h2 className="h-section">Uploaded items</h2>
@@ -328,7 +340,7 @@ export const AddItemScreen: React.FC<Props> = ({
                 key={item.localId}
                 initial={{ opacity: 0, y: 8 }}
                 animate={{ opacity: 1, y: 0 }}
-                transition={{ duration: 0.22, ease: ENTER_EASE }}
+                transition={{ duration: scaleDuration(BASE_DURATIONS.screen, scale), ease: ENTER_EASE }}
                 className="upload-queue-row"
               >
                 <div className="garment-photo-frame">
@@ -341,7 +353,6 @@ export const AddItemScreen: React.FC<Props> = ({
                 </div>
 
                 <div className="stack-12">
-                  {/* Status + Button-to-progress bar */}
                   <div className="row-between">
                     <div className="stack-4">
                       <span className="h-sub">{item.name || item.file.name}</span>
@@ -349,7 +360,7 @@ export const AddItemScreen: React.FC<Props> = ({
                         {isUploading && `Sending photo: ${pct}% (${Math.round(item.bytesLoaded / 1024)} of ${Math.round(item.bytesTotal / 1024)} KB)`}
                         {isRemoving && "Removing background"}
                         {item.phase === "done" &&
-                          `Saved using ${item.savedGarment?.processing_method}. Detected tags can be edited below.`}
+                          `Processed via ${item.savedGarment?.processing_method}. Review detected tags below.`}
                         {item.phase === "error" && (
                           <span className="text-accent">{item.error}</span>
                         )}
@@ -357,121 +368,96 @@ export const AddItemScreen: React.FC<Props> = ({
                     </div>
 
                     {item.phase === "done" && (
-                      <span className="row-8 text-small" style={{ color: "var(--ink)" }}>
-                        <CheckmarkDraw size={18} />
+                      <span className="row-8 text-small">
+                        <CheckmarkDraw size={24} />
                         <span>Saved</span>
                       </span>
                     )}
                   </div>
 
-                  {(isUploading || isRemoving) && (
-                    <button type="button" className="btn progress-btn" disabled>
-                      <span
-                        className="progress-fill"
-                        style={{ width: isRemoving ? "100%" : `${pct}%` }}
-                      />
-                      <span>
-                        {isRemoving ? "Removing background" : `Uploading ${pct}%`}
-                      </span>
-                    </button>
-                  )}
-
-                  {/* Editable detected details (Text decode on detected values once under 600ms) */}
                   {item.phase === "done" && item.savedGarment && (
                     <div className="stack-16">
+                      {/* Prominent detected tag summary decoding left-to-right over 600ms */}
+                      <div className="row-12">
+                        <span className="text-body">
+                          <strong>Category:</strong>{" "}
+                          <TextDecodeValue
+                            key={`c-${item.decodeKey}`}
+                            value={formatLabel(item.savedGarment.category)}
+                            active
+                          />
+                        </span>
+                        <span className="text-body">
+                          <strong>Color:</strong>{" "}
+                          <TextDecodeValue
+                            key={`cl-${item.decodeKey}`}
+                            value={formatLabel(item.savedGarment.color_main || "unknown")}
+                            active
+                          />
+                        </span>
+                        <span className="text-body">
+                          <strong>Pattern:</strong>{" "}
+                          <TextDecodeValue
+                            key={`p-${item.decodeKey}`}
+                            value={formatLabel(item.savedGarment.pattern)}
+                            active
+                          />
+                        </span>
+                      </div>
+
                       <div className="form-grid">
                         <div className="field">
-                          <label className="field-label" htmlFor={`name-${item.localId}`}>
-                            Name
-                          </label>
+                          <label className="field-label" htmlFor={`name-${item.localId}`}>Name</label>
                           <input
                             id={`name-${item.localId}`}
-                            name={`name-${item.localId}`}
                             className="input"
                             value={item.name}
                             onChange={(e) => patchItem(item.localId, { name: e.target.value })}
                           />
                         </div>
-
                         <div className="field">
-                          <label className="field-label" htmlFor={`cat-${item.localId}`}>
-                            Category (detected:{" "}
-                            <TextDecodeValue
-                              key={`c-${item.decodeKey}`}
-                              value={formatLabel(item.savedGarment.category)}
-                              active={true}
-                            />
-                            )
-                          </label>
+                          <label className="field-label" htmlFor={`cat-${item.localId}`}>Category</label>
                           <select
                             id={`cat-${item.localId}`}
-                            name={`cat-${item.localId}`}
                             className="select"
                             value={item.category}
                             onChange={(e) => patchItem(item.localId, { category: e.target.value })}
                           >
-                            {CATEGORIES.map((c) => (
-                              <option key={c} value={c}>
-                                {formatLabel(c)}
-                              </option>
-                            ))}
+                            {CATEGORIES.map((c) => <option key={c} value={c}>{formatLabel(c)}</option>)}
                           </select>
                         </div>
-
                         <div className="field">
-                          <label className="field-label" htmlFor={`col-${item.localId}`}>
-                            Color (detected:{" "}
-                            <TextDecodeValue
-                              key={`cl-${item.decodeKey}`}
-                              value={formatLabel(item.savedGarment.color_main || "unknown")}
-                              active={true}
-                            />
-                            )
-                          </label>
+                          <label className="field-label" htmlFor={`col-${item.localId}`}>Color</label>
                           <input
                             id={`col-${item.localId}`}
-                            name={`col-${item.localId}`}
                             className="input"
                             value={item.colorMain}
                             onChange={(e) => patchItem(item.localId, { colorMain: e.target.value })}
-                            placeholder="Optional color name"
                           />
                         </div>
-
                         <div className="field">
-                          <label className="field-label" htmlFor={`pat-${item.localId}`}>
-                            Pattern (detected:{" "}
-                            <TextDecodeValue
-                              key={`p-${item.decodeKey}`}
-                              value={formatLabel(item.savedGarment.pattern)}
-                              active={true}
-                            />
-                            )
-                          </label>
+                          <label className="field-label" htmlFor={`pat-${item.localId}`}>Pattern</label>
                           <select
                             id={`pat-${item.localId}`}
-                            name={`pat-${item.localId}`}
                             className="select"
                             value={item.pattern}
                             onChange={(e) => patchItem(item.localId, { pattern: e.target.value })}
                           >
-                            {PATTERNS.map((p) => (
-                              <option key={p} value={p}>
-                                {formatLabel(p)}
-                              </option>
-                            ))}
+                            {PATTERNS.map((p) => <option key={p} value={p}>{formatLabel(p)}</option>)}
                           </select>
                         </div>
                       </div>
 
                       <div className="row-12">
-                        <button
-                          type="button"
-                          className="btn"
+                        <ProgressButton
+                          phase={item.savePhase}
+                          progress={item.savePhase === "progress" ? 0.65 : item.savePhase === "done" ? 1 : 0}
+                          idleLabel="Save changes"
+                          progressLabel="Saving"
+                          doneLabel="Saved"
+                          variant="default"
                           onClick={() => void saveEdits(item)}
-                        >
-                          Save changes
-                        </button>
+                        />
                         <button
                           type="button"
                           className="btn btn-ghost"
@@ -493,18 +479,10 @@ export const AddItemScreen: React.FC<Props> = ({
 
                   {item.phase === "error" && (
                     <div className="row-12">
-                      <button
-                        type="button"
-                        className="btn"
-                        onClick={() => void uploadSingle(item, true)}
-                      >
+                      <button type="button" className="btn" onClick={() => void uploadSingle(item, true)}>
                         Retry upload
                       </button>
-                      <button
-                        type="button"
-                        className="btn btn-ghost"
-                        onClick={() => void uploadSingle(item, false)}
-                      >
+                      <button type="button" className="btn btn-ghost" onClick={() => void uploadSingle(item, false)}>
                         Skip background removal
                       </button>
                     </div>
@@ -518,7 +496,6 @@ export const AddItemScreen: React.FC<Props> = ({
 
       <hr className="divider" />
 
-      {/* Optional manual entry without photo */}
       <div className="stack-16">
         <button
           type="button"
@@ -534,91 +511,41 @@ export const AddItemScreen: React.FC<Props> = ({
           <form className="stack-16" onSubmit={handleManualSubmit} style={{ maxWidth: 640 }}>
             <div className="form-grid">
               <div className="field">
-                <label className="field-label" htmlFor="manual-name">
-                  Name (optional)
-                </label>
-                <input
-                  id="manual-name"
-                  name="manual-name"
-                  className="input"
-                  value={manualName}
-                  onChange={(e) => setManualName(e.target.value)}
-                  placeholder="For example, Blue linen shirt"
-                />
+                <label className="field-label" htmlFor="manual-name">Name (optional)</label>
+                <input id="manual-name" className="input" value={manualName} onChange={(e) => setManualName(e.target.value)} placeholder="For example, Blue linen shirt" />
               </div>
               <div className="field">
-                <label className="field-label" htmlFor="manual-category">
-                  Category
-                </label>
-                <select
-                  id="manual-category"
-                  name="manual-category"
-                  className="select"
-                  value={manualCat}
-                  onChange={(e) => setManualCat(e.target.value)}
-                >
-                  {CATEGORIES.map((c) => (
-                    <option key={c} value={c}>
-                      {formatLabel(c)}
-                    </option>
-                  ))}
+                <label className="field-label" htmlFor="manual-category">Category</label>
+                <select id="manual-category" className="select" value={manualCat} onChange={(e) => setManualCat(e.target.value)}>
+                  {CATEGORIES.map((c) => <option key={c} value={c}>{formatLabel(c)}</option>)}
                 </select>
               </div>
               <div className="field">
-                <label className="field-label" htmlFor="manual-color">
-                  Main color (optional)
-                </label>
-                <input
-                  id="manual-color"
-                  name="manual-color"
-                  className="input"
-                  value={manualColor}
-                  onChange={(e) => setManualColor(e.target.value)}
-                  placeholder="For example, indigo"
-                />
+                <label className="field-label" htmlFor="manual-color">Main color (optional)</label>
+                <input id="manual-color" className="input" value={manualColor} onChange={(e) => setManualColor(e.target.value)} placeholder="For example, indigo" />
               </div>
               <div className="field">
-                <label className="field-label" htmlFor="manual-fit">
-                  Fit
-                </label>
-                <select
-                  id="manual-fit"
-                  name="manual-fit"
-                  className="select"
-                  value={manualFit}
-                  onChange={(e) => setManualFit(e.target.value)}
-                >
-                  {FITS.map((f) => (
-                    <option key={f} value={f}>
-                      {formatLabel(f)}
-                    </option>
-                  ))}
+                <label className="field-label" htmlFor="manual-fit">Fit</label>
+                <select id="manual-fit" className="select" value={manualFit} onChange={(e) => setManualFit(e.target.value)}>
+                  {FITS.map((f) => <option key={f} value={f}>{formatLabel(f)}</option>)}
                 </select>
               </div>
             </div>
-
             <div className="field" style={{ maxWidth: 280 }}>
-              <label className="field-label" htmlFor="manual-formality">
-                Formality ({manualFormality} of 5)
-              </label>
-              <input
-                id="manual-formality"
-                name="manual-formality"
-                type="range"
-                min={1}
-                max={5}
-                value={manualFormality}
-                onChange={(e) => setManualFormality(Number(e.target.value))}
-              />
+              <label className="field-label" htmlFor="manual-formality">Formality ({manualFormality} of 5)</label>
+              <input id="manual-formality" type="range" min={1} max={5} value={manualFormality} onChange={(e) => setManualFormality(Number(e.target.value))} />
             </div>
-
             {manualError && <p className="text-small text-accent">{manualError}</p>}
-
             <div className="row-12">
-              <button type="submit" className="btn btn-primary" disabled={manualBusy || isOffline}>
-                {manualSaved ? <CheckmarkDraw size={16} /> : null}
-                <span>{manualBusy ? "Saving" : "Save item"}</span>
-              </button>
+              <ProgressButton
+                type="submit"
+                phase={manualPhase}
+                progress={manualPhase === "progress" ? 0.65 : manualPhase === "done" ? 1 : 0}
+                idleLabel="Save item"
+                progressLabel="Saving"
+                doneLabel="Saved"
+                disabled={isOffline}
+              />
             </div>
           </form>
         )}

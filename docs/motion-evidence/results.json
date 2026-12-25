@@ -1,0 +1,137 @@
+[
+  {
+    "name": "Fonts loaded (Schibsted Grotesk)",
+    "ok": true,
+    "detail": "[\"Schibsted Grotesk:400\",\"Schibsted Grotesk:500\",\"Schibsted Grotesk:700\"]"
+  },
+  {
+    "name": "Reduced motion off (normal test)",
+    "ok": true,
+    "detail": "reduced=false"
+  },
+  {
+    "name": "Heading vs body scale",
+    "ok": true,
+    "detail": "h1=44px, body=15px"
+  },
+  {
+    "name": "Skeleton handoff (throttled network)",
+    "ok": true,
+    "detail": "sawSkeletonDuringThrottle=true"
+  },
+  {
+    "name": "Today desktop photo width >= 50%",
+    "ok": true,
+    "detail": "heroW=607px, ratio=0.55"
+  },
+  {
+    "name": "Content clears resting left dial",
+    "ok": true,
+    "detail": "arcW=96, heroX=128"
+  },
+  {
+    "name": "Carousel depth side scale 0.85",
+    "ok": true,
+    "detail": "[\"none\",\"matrix(0.85, 0, 0, 0.85, 186, 0)\",\"matrix(0.85, 0, 0, 0.85, 372, 0)\"]"
+  },
+  {
+    "name": "Bottom sheet spring + Escape close",
+    "ok": true,
+    "detail": "opened=true, closed=true"
+  },
+  {
+    "name": "DialNav hover expands (96 -> 220px)",
+    "ok": true,
+    "detail": "openW=220"
+  },
+  {
+    "name": "Wardrobe horizontal overflow check",
+    "ok": true,
+    "detail": "ok=true"
+  },
+  {
+    "name": "Wardrobe single Sample note (0 per tile)",
+    "ok": true,
+    "detail": "perTileSampleCount=0"
+  },
+  {
+    "name": "Search expand moves focus to input",
+    "ok": true,
+    "detail": "focused=true"
+  },
+  {
+    "name": "Color dial opens & closes",
+    "ok": true,
+    "detail": "opened=true"
+  },
+  {
+    "name": "Origin-aware menu opens",
+    "ok": true,
+    "detail": "visible=true"
+  },
+  {
+    "name": "Liquid heart toggles on tile",
+    "ok": true,
+    "detail": "aria-pressed=true"
+  },
+  {
+    "name": "Wardrobe clothing rail renders",
+    "ok": true,
+    "detail": "hangers=11"
+  },
+  {
+    "name": "Hold to confirm sweeps & drains",
+    "ok": true,
+    "detail": "mid=inset(0px 55.2% 0px 0px), end=inset(0px 100% 0px 0px)"
+  },
+  {
+    "name": "Outfit mixer Keep + Shuffle",
+    "ok": true,
+    "detail": "kept=true"
+  },
+  {
+    "name": "Planner 7-column week line on desktop",
+    "ok": true,
+    "detail": "cols=7"
+  },
+  {
+    "name": "Dark mode wipe CSS & flip",
+    "ok": true,
+    "detail": "theme=dark, vtCss=true"
+  },
+  {
+    "name": "Toast stack (max 3 visible)",
+    "ok": true,
+    "detail": "visible=3"
+  },
+  {
+    "name": "Delete collapse popLayout grid",
+    "ok": true,
+    "detail": "remainingTiles=3"
+  },
+  {
+    "name": "Phone 390px flat lay visible above fold",
+    "ok": true,
+    "detail": "heroBottom=550px / 844px"
+  },
+  {
+    "name": "Phone 390px zero horizontal overflow (Today)",
+    "ok": true,
+    "detail": "ok=true"
+  },
+  {
+    "name": "Phone 390px zero horizontal overflow (Wardrobe)",
+    "ok": true,
+    "detail": "ok=true"
+  },
+  {
+    "name": "Reduced motion emulated cleanly",
+    "ok": true,
+    "detail": "matches=true"
+  },
+  {
+    "name": "Zero uncaught page/console errors",
+    "ok": true,
+    "detail": "[]"
+  }
+]

@@ -1,14 +1,21 @@
 import React, { useEffect, useState } from "react";
-import { AnimatePresence, motion } from "motion/react";
 import { api } from "../api";
 import type { ErasePreview, EraseSelection, ThemeMode, UserProfile } from "../types";
-import { CheckmarkDraw, ENTER_EASE, StateNotice } from "../components/Shared";
-import { HoldToConfirmButton } from "../components/ActionControls";
+import type { DialSide } from "../components/DialNav";
+import { StateNotice } from "../components/Shared";
+import {
+  BottomSheet,
+  HoldToConfirmButton,
+  ProgressButton,
+  ToggleSwitch,
+} from "../components/ActionControls";
 
 interface Props {
   theme: ThemeMode;
+  dialSide: DialSide;
   isOffline: boolean;
   onThemeChange: (next: ThemeMode, origin?: { x: number; y: number }) => void;
+  onDialSideChange: (side: DialSide) => void;
   onDataErased: () => void;
   notify: (text: string) => void;
 }
@@ -25,24 +32,23 @@ const ERASE_OPTIONS: { key: keyof EraseSelection; label: string; erases: string;
 
 export const SettingsScreen: React.FC<Props> = ({
   theme,
+  dialSide,
   isOffline,
   onThemeChange,
+  onDialSideChange,
   onDataErased,
   notify,
 }) => {
   const [profile, setProfile] = useState<UserProfile | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
-  const [savingPrefs, setSavingPrefs] = useState(false);
-  const [prefsSaved, setPrefsSaved] = useState(false);
+  const [savePhase, setSavePhase] = useState<"idle" | "progress" | "done">("idle");
 
-  // Comma helpers
   const [prefColors, setPrefColors] = useState("");
   const [disColors, setDisColors] = useState("");
   const [fits, setFits] = useState("");
   const [comfort, setComfort] = useState("");
 
-  // Selective erase
   const [selection, setSelection] = useState<EraseSelection>({
     sample_items: false,
     outfits: false,
@@ -106,8 +112,7 @@ export const SettingsScreen: React.FC<Props> = ({
   const handleSavePrefs = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!profile) return;
-    setSavingPrefs(true);
-    setPrefsSaved(false);
+    setSavePhase("progress");
     try {
       const updated = await api.updateProfile({
         ...profile,
@@ -118,13 +123,12 @@ export const SettingsScreen: React.FC<Props> = ({
         theme,
       });
       setProfile(updated);
-      setPrefsSaved(true);
+      setSavePhase("done");
       notify("Preferences saved");
-      window.setTimeout(() => setPrefsSaved(false), 1800);
+      window.setTimeout(() => setSavePhase("idle"), 1500);
     } catch (err) {
+      setSavePhase("idle");
       notify(err instanceof Error ? err.message : "Could not save preferences.");
-    } finally {
-      setSavingPrefs(false);
     }
   };
 
@@ -173,7 +177,6 @@ export const SettingsScreen: React.FC<Props> = ({
         Settings
       </h1>
 
-      {/* Theme toggle with squash and dark mode wipe */}
       <div className="settings-section">
         <div className="row-between">
           <div className="stack-4">
@@ -184,28 +187,48 @@ export const SettingsScreen: React.FC<Props> = ({
           </div>
           <div className="toggle-switch-wrap">
             <span className="text-small text-muted">{theme === "dark" ? "Dark" : "Light"}</span>
+            <ToggleSwitch
+              checked={theme === "dark"}
+              label="Dark theme"
+              onToggle={handleToggleDark}
+            />
+          </div>
+        </div>
+
+        <div className="row-between" style={{ paddingTop: 8 }}>
+          <div className="stack-4">
+            <h3 className="h-sub">Dial side (phone)</h3>
+            <p className="text-small text-muted">
+              Place the thumb navigation dial on the left or right edge on phones.
+            </p>
+          </div>
+          <div className="row-8" role="group" aria-label="Phone dial side">
             <button
               type="button"
-              role="switch"
-              aria-checked={theme === "dark"}
-              aria-label="Dark theme"
-              className="toggle-switch"
-              onClick={handleToggleDark}
+              className={dialSide === "left" ? "btn btn-primary" : "btn"}
+              aria-pressed={dialSide === "left"}
+              onClick={() => {
+                onDialSideChange("left");
+                notify("Dial moved to left edge");
+              }}
             >
-              <motion.span
-                className="toggle-thumb"
-                animate={{
-                  x: theme === "dark" ? 22 : 0,
-                  scaleX: [1, 1.22, 1],
-                }}
-                transition={{ duration: 0.24, ease: ENTER_EASE }}
-              />
+              Left
+            </button>
+            <button
+              type="button"
+              className={dialSide === "right" ? "btn btn-primary" : "btn"}
+              aria-pressed={dialSide === "right"}
+              onClick={() => {
+                onDialSideChange("right");
+                notify("Dial moved to right edge");
+              }}
+            >
+              Right
             </button>
           </div>
         </div>
       </div>
 
-      {/* Styling preferences */}
       <div className="settings-section">
         <h2 className="h-section">Styling preferences</h2>
         <p className="text-body text-muted">
@@ -226,80 +249,43 @@ export const SettingsScreen: React.FC<Props> = ({
             <div className="form-grid">
               <div className="field">
                 <label className="field-label" htmlFor="pref-name">Name</label>
-                <input
-                  id="pref-name"
-                  name="display_name"
-                  className="input"
-                  value={profile.display_name}
-                  onChange={(e) => setProfile({ ...profile, display_name: e.target.value })}
-                />
+                <input id="pref-name" className="input" value={profile.display_name} onChange={(e) => setProfile({ ...profile, display_name: e.target.value })} />
               </div>
               <div className="field">
                 <label className="field-label" htmlFor="pref-colors">Preferred colors</label>
-                <input
-                  id="pref-colors"
-                  name="preferred_colours"
-                  className="input"
-                  value={prefColors}
-                  onChange={(e) => setPrefColors(e.target.value)}
-                  placeholder="For example, indigo, stone, olive"
-                />
+                <input id="pref-colors" className="input" value={prefColors} onChange={(e) => setPrefColors(e.target.value)} placeholder="For example, indigo, stone, olive" />
               </div>
               <div className="field">
                 <label className="field-label" htmlFor="pref-discolors">Colors to avoid</label>
-                <input
-                  id="pref-discolors"
-                  name="disliked_colours"
-                  className="input"
-                  value={disColors}
-                  onChange={(e) => setDisColors(e.target.value)}
-                />
+                <input id="pref-discolors" className="input" value={disColors} onChange={(e) => setDisColors(e.target.value)} />
               </div>
               <div className="field">
                 <label className="field-label" htmlFor="pref-fits">Preferred fits</label>
-                <input
-                  id="pref-fits"
-                  name="fit_preferences"
-                  className="input"
-                  value={fits}
-                  onChange={(e) => setFits(e.target.value)}
-                  placeholder="For example, straight, relaxed"
-                />
+                <input id="pref-fits" className="input" value={fits} onChange={(e) => setFits(e.target.value)} placeholder="For example, straight, relaxed" />
               </div>
               <div className="field">
                 <label className="field-label" htmlFor="pref-comfort">Comfort notes</label>
-                <input
-                  id="pref-comfort"
-                  name="comfort_requirements"
-                  className="input"
-                  value={comfort}
-                  onChange={(e) => setComfort(e.target.value)}
-                  placeholder="For example, breathable"
-                />
+                <input id="pref-comfort" className="input" value={comfort} onChange={(e) => setComfort(e.target.value)} placeholder="For example, breathable" />
               </div>
             </div>
             <div className="field">
               <label className="field-label" htmlFor="pref-lifestyle">Routine notes</label>
-              <textarea
-                id="pref-lifestyle"
-                name="lifestyle_notes"
-                className="textarea"
-                value={profile.lifestyle_notes}
-                onChange={(e) => setProfile({ ...profile, lifestyle_notes: e.target.value })}
-                placeholder="For example, humid commute followed by an air-conditioned room."
-              />
+              <textarea id="pref-lifestyle" className="textarea" value={profile.lifestyle_notes} onChange={(e) => setProfile({ ...profile, lifestyle_notes: e.target.value })} placeholder="For example, humid commute followed by an air-conditioned room." />
             </div>
             <div className="row-12">
-              <button type="submit" className="btn btn-primary" disabled={savingPrefs}>
-                {prefsSaved && <CheckmarkDraw size={16} />}
-                <span>{savingPrefs ? "Saving" : "Save preferences"}</span>
-              </button>
+              <ProgressButton
+                type="submit"
+                phase={savePhase}
+                progress={savePhase === "progress" ? 0.7 : savePhase === "done" ? 1 : 0}
+                idleLabel="Save preferences"
+                progressLabel="Saving"
+                doneLabel="Saved"
+              />
             </div>
           </form>
         ) : null}
       </div>
 
-      {/* Data export */}
       <div className="settings-section">
         <h2 className="h-section">Data export</h2>
         <p className="text-body text-muted">
@@ -315,7 +301,6 @@ export const SettingsScreen: React.FC<Props> = ({
         </div>
       </div>
 
-      {/* Selective Erase data */}
       <div className="settings-section" style={{ borderBottom: "none" }}>
         <h2 className="h-section">Erase data</h2>
         <p className="text-body text-muted">
@@ -327,18 +312,13 @@ export const SettingsScreen: React.FC<Props> = ({
             <label key={opt.key} className="checkbox-row" htmlFor={`erase-${opt.key}`}>
               <input
                 id={`erase-${opt.key}`}
-                name={`erase-${opt.key}`}
                 type="checkbox"
                 checked={selection[opt.key]}
-                onChange={(e) =>
-                  setSelection((prev) => ({ ...prev, [opt.key]: e.target.checked }))
-                }
+                onChange={(e) => setSelection((prev) => ({ ...prev, [opt.key]: e.target.checked }))}
               />
               <div className="stack-4">
                 <span className="h-sub">{opt.label}</span>
-                <span className="text-small text-muted">
-                  Erases {opt.erases}. Keeps {opt.keeps}.
-                </span>
+                <span className="text-small text-muted">Erases {opt.erases}. Keeps {opt.keeps}.</span>
               </div>
             </label>
           ))}
@@ -365,9 +345,7 @@ export const SettingsScreen: React.FC<Props> = ({
             </p>
             {preview.affected_outfits.length > 0 && (
               <div className="stack-4">
-                <p className="text-small text-accent">
-                  Affected outfits kept with missing pieces marked:
-                </p>
+                <p className="text-small text-accent">Affected outfits kept with missing pieces marked:</p>
                 {preview.affected_outfits.map((o) => (
                   <p key={o.id} className="text-small text-muted">
                     {o.title}: missing {o.missing_pieces.join(", ")}
@@ -395,53 +373,34 @@ export const SettingsScreen: React.FC<Props> = ({
         </p>
       </div>
 
-      {/* Keyboard-accessible Erase confirm dialog */}
-      <AnimatePresence>
-        {confirmOpen && (
-          <motion.div
-            className="sheet-backdrop"
-            initial={{ opacity: 0 }}
-            animate={{ opacity: 1 }}
-            exit={{ opacity: 0 }}
-            onClick={() => setConfirmOpen(false)}
+      <BottomSheet
+        open={confirmOpen}
+        role="alertdialog"
+        labelledBy="erase-dialog-title"
+        label="Confirm erase"
+        onClose={() => setConfirmOpen(false)}
+      >
+        <h2 id="erase-dialog-title" className="h-section">Confirm erase</h2>
+        <p className="text-body text-muted">
+          Erasing cannot be undone.
+          {preview
+            ? ` This removes ${preview.will_erase.garments} garments, ${preview.will_erase.outfits} outfits, ${preview.will_erase.planner_days} planned days, and ${preview.will_erase.wear_records} wear records.`
+            : ""}
+        </p>
+        <div className="row-12">
+          <button
+            type="button"
+            className="btn btn-destructive"
+            disabled={erasing}
+            onClick={() => void handleConfirmErase()}
           >
-            <motion.div
-              role="alertdialog"
-              aria-modal="true"
-              aria-labelledby="erase-dialog-title"
-              className="sheet-panel stack-16"
-              initial={{ opacity: 0, scale: 0.95 }}
-              animate={{ opacity: 1, scale: 1 }}
-              exit={{ opacity: 0, scale: 0.95 }}
-              transition={{ duration: 0.2, ease: ENTER_EASE }}
-              onClick={(e) => e.stopPropagation()}
-            >
-              <h2 id="erase-dialog-title" className="h-section">
-                Confirm erase
-              </h2>
-              <p className="text-body text-muted">
-                Erasing cannot be undone.
-                {preview
-                  ? ` This removes ${preview.will_erase.garments} garments, ${preview.will_erase.outfits} outfits, ${preview.will_erase.planner_days} planned days, and ${preview.will_erase.wear_records} wear records.`
-                  : ""}
-              </p>
-              <div className="row-12">
-                <button
-                  type="button"
-                  className="btn btn-destructive"
-                  disabled={erasing}
-                  onClick={() => void handleConfirmErase()}
-                >
-                  {erasing ? "Erasing" : "Erase selected data"}
-                </button>
-                <button type="button" className="btn" onClick={() => setConfirmOpen(false)}>
-                  Cancel
-                </button>
-              </div>
-            </motion.div>
-          </motion.div>
-        )}
-      </AnimatePresence>
+            {erasing ? "Erasing" : "Erase selected data"}
+          </button>
+          <button type="button" className="btn" onClick={() => setConfirmOpen(false)}>
+            Cancel
+          </button>
+        </div>
+      </BottomSheet>
     </section>
   );
 };

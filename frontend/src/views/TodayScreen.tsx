@@ -17,8 +17,17 @@ import type {
   RecommendationResponse,
   RecommendedOutfit,
 } from "../types";
-import { CheckmarkDraw, ENTER_EASE, StateNotice } from "../components/Shared";
-import { LiquidHeartButton } from "../components/ActionControls";
+import {
+  BASE_DURATIONS,
+  BASE_SPRINGS,
+  ENTER_EASE,
+  scaleDuration,
+  scaleSpring,
+  useMotionScale,
+} from "../motion";
+import { CheckmarkDraw, SkeletonCrossfade, StateNotice } from "../components/Shared";
+import { BottomSheet, LiquidHeartButton } from "../components/ActionControls";
+import { FlatLayHero } from "../components/FlatLayHero";
 
 interface Props {
   garments: Garment[];
@@ -40,8 +49,20 @@ function weatherSentence(ctx: OutfitContext): string {
     cold: "Cool weather, dress in warm layers",
   };
   const base = wMap[ctx.weather] || "Variable weather";
-  const ac = ctx.indoor_ac ? " with air-conditioned rooms indoors" : "";
+  const ac = ctx.indoor_ac ? " with cooled rooms indoors" : "";
   return `${base} at ${ctx.temperature_c} degrees for ${formatLabel(ctx.occasion).toLowerCase()}${ac}.`;
+}
+
+/** Trim formality numbers, ΔE, and hue degree strings out of main plain-word explanation. */
+function plainSummary(raw: string): string {
+  const cleaned = raw
+    .replace(/\s*Trade-off:.*$/i, "")
+    .replace(/\([^)]*(?:deg|°|ΔE|formality|\d+\s*\/\s*5)[^)]*\)/gi, "")
+    .replace(/\s+([.,;!?])/g, "$1")
+    .replace(/\s{2,}/g, " ")
+    .trim();
+  const sentences = cleaned.split(/(?<=[.!?])\s+/).slice(0, 2);
+  return sentences.join(" ");
 }
 
 export const TodayScreen: React.FC<Props> = ({
@@ -52,6 +73,7 @@ export const TodayScreen: React.FC<Props> = ({
   onOutfitChanged,
   notify,
 }) => {
+  const scale = useMotionScale();
   const [ctx, setCtx] = useState<OutfitContext>({
     occasion: "college",
     time_of_day: "morning",
@@ -80,6 +102,7 @@ export const TodayScreen: React.FC<Props> = ({
   const [offlineLocal, setOfflineLocal] = useState(false);
   const [result, setResult] = useState<RecommendationResponse | null>(null);
   const [activeIndex, setActiveIndex] = useState(0);
+  const [swappedPieces, setSwappedPieces] = useState<Record<string, Garment[]>>({});
   const [detailsOpen, setDetailsOpen] = useState(false);
   const [savedIds, setSavedIds] = useState<Record<string, { id: string; isFav: boolean; status: "saved" | "worn" }>>({});
 
@@ -90,6 +113,7 @@ export const TodayScreen: React.FC<Props> = ({
       const res = await api.recommend(context);
       setResult(res);
       setActiveIndex(0);
+      setSwappedPieces({});
       setOfflineLocal(false);
     } catch (err) {
       if (err instanceof ApiError && err.isOffline) {
@@ -108,8 +132,17 @@ export const TodayScreen: React.FC<Props> = ({
   }, [fetchSuggestions]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const outfits = result?.outfits || [];
-  const activeOutfit = outfits[activeIndex] || null;
+  const rawActive = outfits[activeIndex] || null;
   const comboKey = (o: RecommendedOutfit) => o.garments.map((g) => g.id).sort().join("|");
+  const activeKey = rawActive ? comboKey(rawActive) : "";
+  const activeGarments = rawActive ? swappedPieces[activeKey] || rawActive.garments : [];
+
+  const handleSwapPiece = (oldId: string, replacement: Garment) => {
+    if (!rawActive) return;
+    const nextPieces = activeGarments.map((g) => (g.id === oldId ? replacement : g));
+    setSwappedPieces((prev) => ({ ...prev, [activeKey]: nextPieces }));
+    notify(`Swapped in ${replacement.name}`);
+  };
 
   const saveOrWear = async (
     outfit: RecommendedOutfit,
@@ -143,7 +176,7 @@ export const TodayScreen: React.FC<Props> = ({
       const created = await api.saveOutfit({
         title: outfit.title,
         template: outfit.template,
-        garment_ids: outfit.garments.map((g) => g.id),
+        garment_ids: activeGarments.map((g) => g.id),
         context: (result?.context || ctx) as unknown as Record<string, unknown>,
         score_total: outfit.score_total,
         evidence_coverage: outfit.evidence_coverage,
@@ -172,17 +205,28 @@ export const TodayScreen: React.FC<Props> = ({
     }
   };
 
-  const activeSaved = activeOutfit ? savedIds[comboKey(activeOutfit)] : undefined;
+  const activeSaved = rawActive ? savedIds[activeKey] : undefined;
   const offline = isOffline || offlineLocal;
 
+  const skeletonNode = (
+    <div className="today-hero" aria-busy="true" aria-label="Loading outfit suggestions">
+      <div className="skeleton-block" style={{ aspectRatio: "4 / 4.2", width: "100%", borderRadius: 16 }} />
+      <div className="stack-16">
+        <div className="skeleton-line" style={{ width: "68%", height: 28 }} />
+        <div className="skeleton-line" style={{ width: "90%" }} />
+        <div className="skeleton-line" style={{ width: "52%" }} />
+      </div>
+    </div>
+  );
+
   return (
-    <section className="stack-32" aria-labelledby="today-heading">
+    <section className="stack-24" aria-labelledby="today-heading">
       <div className="screen-header" style={{ marginBottom: 0 }}>
-        <div className="stack-8">
+        <div className="stack-4">
           <h1 id="today-heading" className="h-screen">
             Today
           </h1>
-          <p className="text-lead text-muted" style={{ maxWidth: 620 }}>
+          <p className="text-body text-muted" style={{ maxWidth: 620 }}>
             {weatherSentence(ctx)}
           </p>
         </div>
@@ -191,514 +235,435 @@ export const TodayScreen: React.FC<Props> = ({
         </button>
       </div>
 
-      {loading ? (
-        <div className="today-hero" aria-busy="true" aria-label="Loading outfit suggestions">
-          <div className="stack-16">
-            <div className="skeleton-line" style={{ width: "68%", height: 28 }} />
-            <div className="skeleton-line" style={{ width: "90%" }} />
-            <div className="skeleton-line" style={{ width: "52%" }} />
-          </div>
-          <div className="skeleton-block" style={{ aspectRatio: "4 / 5", width: "100%" }} />
-        </div>
-      ) : offline ? (
-        <StateNotice
-          title="Server is offline"
-          body="Start the local Wardrobe backend on port 8000, then retry generating suggestions."
-          actionLabel="Retry"
-          onAction={() => void fetchSuggestions(ctx)}
-        />
-      ) : error ? (
-        <StateNotice
-          title="Could not build suggestions"
-          body={error}
-          actionLabel="Retry"
-          onAction={() => void fetchSuggestions(ctx)}
-        />
-      ) : !activeOutfit ? (
-        <StateNotice
-          title={result?.gap_analysis?.status === "temporary_unavailable" ? "Items are unavailable right now" : "No complete outfit ready"}
-          body={
-            result?.gap_analysis?.summary ||
-            "Add at least one top, one bottom, and one pair of shoes, or relax your filters inside Change details."
-          }
-          actionLabel={garments.length === 0 ? "Add item" : "Change details"}
-          onAction={garments.length === 0 ? onOpenAdd : () => setSheetOpen(true)}
-        />
-      ) : (
-        <>
-          {/* Large editorial primary recommendation */}
-          <div className="today-hero">
-            <div className="stack-24">
-              <div className="stack-12">
-                <h2 className="h-section">{activeOutfit.title}</h2>
-                <p className="text-body">
-                  {activeOutfit.explanation.summary.replace(/\s*Trade-off:.*$/i, "")}
-                </p>
-                {activeOutfit.compromises.length > 0 && (
-                  <p className="text-small text-accent">
-                    Trade-off: {activeOutfit.compromises.join(" ")}
+      <SkeletonCrossfade loading={loading} skeleton={skeletonNode}>
+        {offline ? (
+          <StateNotice
+            title="Server is offline"
+            body="Start the local Wardrobe backend on port 8000, then retry generating suggestions."
+            actionLabel="Retry"
+            onAction={() => void fetchSuggestions(ctx)}
+          />
+        ) : error ? (
+          <StateNotice
+            title="Could not build suggestions"
+            body={error}
+            actionLabel="Retry"
+            onAction={() => void fetchSuggestions(ctx)}
+          />
+        ) : !rawActive ? (
+          <StateNotice
+            title={result?.gap_analysis?.status === "temporary_unavailable" ? "Items are unavailable right now" : "No complete outfit ready"}
+            body={
+              result?.gap_analysis?.summary ||
+              "Add at least one top, one bottom, and one pair of shoes, or relax your filters inside Change details."
+            }
+            actionLabel={garments.length === 0 ? "Add item" : "Change details"}
+            onAction={garments.length === 0 ? onOpenAdd : () => setSheetOpen(true)}
+          />
+        ) : (
+          <div className="stack-32">
+            {/* Hero flat lay FIRST so it sits cleanly above the fold on 390px phone */}
+            <div className="today-hero">
+              <FlatLayHero
+                outfitKey={activeKey}
+                garments={activeGarments}
+                allGarments={garments}
+                onSwapPiece={handleSwapPiece}
+                onInspectItem={onOpenItem}
+              />
+
+              <div className="stack-24">
+                <div className="stack-12">
+                  <h2 className="h-section">{rawActive.title}</h2>
+                  <p className="text-lead">{plainSummary(rawActive.explanation.summary)}</p>
+                  <p className="text-small text-muted">
+                    Nudge a piece to see it spring back, or tap it to swap.
                   </p>
-                )}
-              </div>
+                  {rawActive.compromises.length > 0 && (
+                    <p className="text-small text-accent">
+                      Trade-off: {rawActive.compromises.join(" ")}
+                    </p>
+                  )}
+                </div>
 
-              {/* Small garment thumbnails */}
-              <div className="today-thumb-strip" aria-label="Items in this outfit">
-                {activeOutfit.garments.map((g) => {
-                  const img = g.image_thumb_url || g.image_processed_url || g.image_original_url;
-                  return (
-                    <button
-                      key={g.id}
-                      type="button"
-                      className="garment-photo-frame"
-                      aria-label={`Inspect ${g.name}`}
-                      onClick={() => onOpenItem(g)}
-                    >
-                      {img ? (
-                        <img
-                          src={img}
-                          alt={`${formatLabel(g.color_main)} ${formatLabel(g.category)}`}
-                          width={160}
-                          height={200}
-                        />
-                      ) : (
-                        <span className="garment-placeholder">{g.name}</span>
-                      )}
-                    </button>
-                  );
-                })}
-              </div>
+                {/* One primary button per view ("Wear this") + Save + Liquid heart */}
+                <div className="row-12">
+                  <motion.button
+                    type="button"
+                    whileTap={{ scale: 0.96 }}
+                    className="btn btn-primary"
+                    disabled={activeSaved?.status === "worn"}
+                    onClick={() => void saveOrWear(rawActive, { status: "worn" })}
+                  >
+                    {activeSaved?.status === "worn" && <CheckmarkDraw size={24} />}
+                    <span>{activeSaved?.status === "worn" ? "Worn today" : "Wear this"}</span>
+                  </motion.button>
+                  <motion.button
+                    type="button"
+                    whileTap={{ scale: 0.96 }}
+                    className="btn"
+                    disabled={Boolean(activeSaved)}
+                    onClick={() => void saveOrWear(rawActive, { status: "saved" })}
+                  >
+                    {activeSaved && <CheckmarkDraw size={24} />}
+                    <span>{activeSaved ? "Saved" : "Save outfit"}</span>
+                  </motion.button>
+                  <LiquidHeartButton
+                    active={Boolean(activeSaved?.isFav)}
+                    onToggle={() =>
+                      void saveOrWear(rawActive, { isFav: !activeSaved?.isFav })
+                    }
+                  />
+                </div>
 
-              {/* One primary button per view ("Wear this") + Save + Liquid heart */}
-              <div className="row-12">
-                <button
-                  type="button"
-                  className="btn btn-primary"
-                  disabled={activeSaved?.status === "worn"}
-                  onClick={() => void saveOrWear(activeOutfit, { status: "worn" })}
-                >
-                  {activeSaved?.status === "worn" && <CheckmarkDraw size={16} />}
-                  <span>{activeSaved?.status === "worn" ? "Worn today" : "Wear this"}</span>
-                </button>
-                <button
-                  type="button"
-                  className="btn"
-                  disabled={Boolean(activeSaved)}
-                  onClick={() => void saveOrWear(activeOutfit, { status: "saved" })}
-                >
-                  {activeSaved && <CheckmarkDraw size={16} />}
-                  <span>{activeSaved ? "Saved" : "Save outfit"}</span>
-                </button>
-                <LiquidHeartButton
-                  active={Boolean(activeSaved?.isFav)}
-                  onToggle={() =>
-                    void saveOrWear(activeOutfit, { isFav: !activeSaved?.isFav })
-                  }
-                />
-              </div>
+                {/* Collapsible Details panel (formality numbers, color degrees, score & evidence) */}
+                <div className="details-panel">
+                  <button
+                    type="button"
+                    className="btn btn-ghost"
+                    style={{ paddingLeft: 0 }}
+                    aria-expanded={detailsOpen}
+                    onClick={() => setDetailsOpen((v) => !v)}
+                  >
+                    {detailsOpen ? "Hide details" : "Details"}
+                  </button>
 
-              {/* Collapsible Details panel (score & evidence hidden by default) */}
-              <div className="details-panel">
-                <button
-                  type="button"
-                  className="btn btn-ghost"
-                  style={{ paddingLeft: 0 }}
-                  aria-expanded={detailsOpen}
-                  onClick={() => setDetailsOpen((v) => !v)}
-                >
-                  {detailsOpen ? "Hide details" : "Details"}
-                </button>
+                  <AnimatePresence initial={false}>
+                    {detailsOpen && (
+                      <motion.div
+                        initial={{ opacity: 0, y: -6 }}
+                        animate={{ opacity: 1, y: 0 }}
+                        exit={{ opacity: 0, y: -6 }}
+                        transition={{ duration: scaleDuration(BASE_DURATIONS.menu, scale), ease: ENTER_EASE }}
+                        className="stack-16"
+                        style={{ marginTop: 12 }}
+                      >
+                        <p className="text-small text-muted">
+                          Outfit score: <span className="tabular-num">{rawActive.score_total.toFixed(1)}</span> of 100,
+                          evidence coverage: <span className="tabular-num">{Math.round(rawActive.evidence_coverage * 100)}%</span>
+                        </p>
 
-                <AnimatePresence initial={false}>
-                  {detailsOpen && (
-                    <motion.div
-                      initial={{ opacity: 0 }}
-                      animate={{ opacity: 1 }}
-                      exit={{ opacity: 0 }}
-                      transition={{ duration: 0.2, ease: ENTER_EASE }}
-                      className="stack-16"
-                      style={{ marginTop: 12 }}
-                    >
-                      <p className="text-small text-muted">
-                        Outfit score: <span className="tabular-num">{activeOutfit.score_total.toFixed(1)}</span> of 100,
-                        evidence coverage: <span className="tabular-num">{Math.round(activeOutfit.evidence_coverage * 100)}%</span>
-                      </p>
-
-                      <div className="stack-8">
-                        {Object.entries(activeOutfit.score_breakdown).map(([k, v]) => (
-                          <div key={k} className="score-row">
-                            <span className="text-muted">{formatLabel(k)}</span>
-                            <div className="score-track">
-                              <div
-                                className="score-fill"
-                                style={{ width: `${Math.round(v.adjusted * 100)}%` }}
-                              />
+                        <div className="stack-8">
+                          {Object.entries(rawActive.score_breakdown).map(([k, v]) => (
+                            <div key={k} className="score-row">
+                              <span className="text-muted">{formatLabel(k)}</span>
+                              <div className="score-track">
+                                <div
+                                  className="score-fill"
+                                  style={{ width: `${Math.round(v.adjusted * 100)}%` }}
+                                />
+                              </div>
+                              <span className="tabular-num">
+                                {v.points.toFixed(1)} / {v.weight.toFixed(0)}
+                              </span>
                             </div>
-                            <span className="tabular-num" style={{ textAlign: "right" }}>
-                              {v.points.toFixed(1)} / {v.weight.toFixed(0)}
+                          ))}
+                        </div>
+
+                        {rawActive.explanation.colour.palette_shares?.length > 0 && (
+                          <div className="stack-8">
+                            <div className="palette-strip">
+                              {rawActive.explanation.colour.palette_shares.map((s, i) => (
+                                <div
+                                  key={i}
+                                  style={{ width: `${Math.max(4, s.share * 100)}%`, background: s.hex }}
+                                  title={`${s.name} (${Math.round(s.share * 100)}%)`}
+                                />
+                              ))}
+                            </div>
+                            <p className="text-small text-muted">
+                              {rawActive.explanation.colour.explanation}
+                            </p>
+                          </div>
+                        )}
+
+                        <p className="text-small text-muted">{result?.disclaimer}</p>
+                      </motion.div>
+                    )}
+                  </AnimatePresence>
+                </div>
+              </div>
+            </div>
+
+            {/* Depth Carousel (side cards at 0.85 scale, offset behind, swipe + arrows) */}
+            {outfits.length > 1 && (
+              <>
+                <hr className="divider" />
+                <div className="stack-16">
+                  <div className="row-between">
+                    <h2 className="h-section">Alternatives</h2>
+                    <div className="row-8">
+                      <button
+                        type="button"
+                        className="btn"
+                        disabled={activeIndex === 0}
+                        onClick={() => setActiveIndex((i) => Math.max(0, i - 1))}
+                      >
+                        Previous
+                      </button>
+                      <button
+                        type="button"
+                        className="btn"
+                        disabled={activeIndex >= outfits.length - 1}
+                        onClick={() => setActiveIndex((i) => Math.min(outfits.length - 1, i + 1))}
+                      >
+                        Next
+                      </button>
+                    </div>
+                  </div>
+
+                  <motion.div
+                    className="depth-carousel-stage"
+                    role="region"
+                    aria-label="Alternative outfit suggestions"
+                    tabIndex={0}
+                    onKeyDown={handleCarouselKey}
+                    drag="x"
+                    dragConstraints={{ left: 0, right: 0 }}
+                    dragElastic={0.18}
+                    onDragEnd={(_e, info) => {
+                      if (info.offset.x < -48 || info.velocity.x < -300) {
+                        setActiveIndex((i) => Math.min(outfits.length - 1, i + 1));
+                      } else if (info.offset.x > 48 || info.velocity.x > 300) {
+                        setActiveIndex((i) => Math.max(0, i - 1));
+                      }
+                    }}
+                  >
+                    {outfits.map((alt, idx) => {
+                      const offset = idx - activeIndex;
+                      const absOff = Math.abs(offset);
+                      const isSelected = offset === 0;
+                      const hidden = absOff > 2;
+                      return (
+                        <motion.button
+                          key={`${alt.rank}-${comboKey(alt)}`}
+                          type="button"
+                          className="depth-carousel-card"
+                          aria-pressed={isSelected}
+                          animate={{
+                            x: offset * 186,
+                            scale: isSelected ? 1 : 0.85,
+                            opacity: hidden ? 0 : isSelected ? 1 : 0.62,
+                            zIndex: 10 - absOff,
+                          }}
+                          transition={scaleSpring(BASE_SPRINGS.carousel, scale)}
+                          onClick={() => setActiveIndex(idx)}
+                        >
+                          <div className="carousel-mini-grid">
+                            {alt.garments.slice(0, 4).map((g) => {
+                              const img = g.image_thumb_url || g.image_processed_url;
+                              return img ? (
+                                <img
+                                  key={g.id}
+                                  src={img}
+                                  alt={`${formatLabel(g.color_main)} ${formatLabel(g.category)}`}
+                                  width={160}
+                                  height={200}
+                                  draggable={false}
+                                />
+                              ) : (
+                                <span key={g.id} className="garment-placeholder">
+                                  {formatLabel(g.category)}
+                                </span>
+                              );
+                            })}
+                          </div>
+                          <div className="stack-4">
+                            <span className="h-sub" style={{ color: isSelected ? "var(--ink)" : "var(--muted)" }}>
+                              {alt.title}
+                            </span>
+                            <span className="text-small text-muted">
+                              {isSelected ? "Showing above" : formatLabel(alt.template)}
                             </span>
                           </div>
-                        ))}
-                      </div>
+                        </motion.button>
+                      );
+                    })}
+                  </motion.div>
+                </div>
+              </>
+            )}
 
-                      {activeOutfit.explanation.colour.palette_shares?.length > 0 && (
-                        <div className="stack-8">
-                          <div className="palette-strip">
-                            {activeOutfit.explanation.colour.palette_shares.map((s, i) => (
-                              <div
-                                key={i}
-                                style={{ width: `${Math.max(4, s.share * 100)}%`, background: s.hex }}
-                                title={`${s.name} (${Math.round(s.share * 100)}%)`}
-                              />
-                            ))}
-                          </div>
-                          <p className="text-small text-muted">
-                            {activeOutfit.explanation.colour.explanation}
-                          </p>
-                        </div>
-                      )}
-
-                      <p className="text-small text-muted">
-                        {result?.disclaimer}
-                      </p>
-                    </motion.div>
-                  )}
-                </AnimatePresence>
-              </div>
-            </div>
-
-            {/* Large 4:5 outfit photo composition (editorial 1+2 balance when 3 pieces) */}
-            <div
-              className={`today-composition ${activeOutfit.garments.length === 3 ? "count-3" : activeOutfit.garments.length === 1 ? "count-1" : ""}`}
-            >
-              {activeOutfit.garments.slice(0, 4).map((g, idx) => {
-                const img = g.image_processed_url || g.image_thumb_url || g.image_original_url;
-                return (
-                  <button
-                    key={g.id}
-                    type="button"
-                    className={`garment-photo-frame ${activeOutfit.garments.length === 3 && idx === 0 ? "hero-span-row" : ""}`}
-                    onClick={() => onOpenItem(g)}
-                    aria-label={`Open ${g.name}`}
-                  >
-                    {img ? (
-                      <img
-                        src={img}
-                        alt={`${formatLabel(g.color_main)} ${formatLabel(g.category)}`}
-                        width={400}
-                        height={500}
-                      />
-                    ) : (
-                      <span className="garment-placeholder">{g.name}</span>
-                    )}
-                  </button>
-                );
-              })}
-            </div>
+            {/* Honest missing/unavailable section (no buy prompts) */}
+            {result?.gap_analysis && (
+              <>
+                <hr className="divider" />
+                <div className="stack-8">
+                  <h2 className="h-section">Missing or unavailable</h2>
+                  <p className="text-body text-muted">{result.gap_analysis.summary}</p>
+                  {result.gap_analysis.temporary_blockers.map((msg, i) => (
+                    <p key={i} className="text-small text-accent">{msg}</p>
+                  ))}
+                </div>
+              </>
+            )}
           </div>
-
-          {/* Alternatives carousel with depth & arrow-key support */}
-          {outfits.length > 1 && (
-            <>
-              <hr className="divider" />
-              <div className="stack-16">
-                <div className="row-between">
-                  <h2 className="h-section">Alternatives</h2>
-                  <div className="row-8">
-                    <button
-                      type="button"
-                      className="btn"
-                      disabled={activeIndex === 0}
-                      onClick={() => setActiveIndex((i) => Math.max(0, i - 1))}
-                    >
-                      Previous
-                    </button>
-                    <button
-                      type="button"
-                      className="btn"
-                      disabled={activeIndex >= outfits.length - 1}
-                      onClick={() => setActiveIndex((i) => Math.min(outfits.length - 1, i + 1))}
-                    >
-                      Next
-                    </button>
-                  </div>
-                </div>
-
-                <div
-                  className="today-carousel"
-                  role="region"
-                  aria-label="Alternative outfit suggestions"
-                  tabIndex={0}
-                  onKeyDown={handleCarouselKey}
-                >
-                  {outfits.map((alt, idx) => {
-                    const isSelected = idx === activeIndex;
-                    return (
-                      <motion.button
-                        key={`${alt.rank}-${comboKey(alt)}`}
-                        type="button"
-                        className="carousel-slide"
-                        aria-pressed={isSelected}
-                        animate={{
-                          scale: isSelected ? 1 : 0.95,
-                          opacity: isSelected ? 1 : 0.68,
-                        }}
-                        transition={{ duration: 0.24, ease: ENTER_EASE }}
-                        onClick={() => setActiveIndex(idx)}
-                      >
-                        <div className="carousel-mini-grid">
-                          {alt.garments.slice(0, 4).map((g) => {
-                            const img = g.image_thumb_url || g.image_processed_url;
-                            return img ? (
-                              <img
-                                key={g.id}
-                                src={img}
-                                alt={`${formatLabel(g.color_main)} ${formatLabel(g.category)}`}
-                                width={200}
-                                height={250}
-                              />
-                            ) : (
-                              <span key={g.id} className="garment-placeholder">
-                                {formatLabel(g.category)}
-                              </span>
-                            );
-                          })}
-                        </div>
-                        <div className="stack-4">
-                          <span className="h-sub" style={{ color: isSelected ? "var(--ink)" : "var(--muted)" }}>
-                            {alt.title}
-                          </span>
-                          <span className="text-small text-muted">
-                            {isSelected
-                              ? "Showing above"
-                              : (() => {
-                                  const firstIds = new Set(outfits[0]?.garments.map((g) => g.id) || []);
-                                  const swaps = alt.garments
-                                    .filter((g) => !firstIds.has(g.id))
-                                    .map((g) => g.name);
-                                  return swaps.length > 0
-                                    ? `Swaps in ${swaps.slice(0, 2).join(", ")}`
-                                    : formatLabel(alt.template);
-                                })()}
-                          </span>
-                        </div>
-                      </motion.button>
-                    );
-                  })}
-                </div>
-              </div>
-            </>
-          )}
-        </>
-      )}
-
-      {/* Honest missing/unavailable section (no buy prompts) */}
-      {result?.gap_analysis && (
-        <>
-          <hr className="divider" />
-          <div className="stack-8">
-            <h2 className="h-section">Missing or unavailable</h2>
-            <p className="text-body text-muted">{result.gap_analysis.summary}</p>
-            {result.gap_analysis.temporary_blockers.map((msg, i) => (
-              <p key={i} className="text-small text-accent">{msg}</p>
-            ))}
-          </div>
-        </>
-      )}
-
-      {/* Change details bottom sheet */}
-      <AnimatePresence>
-        {sheetOpen && (
-          <motion.div
-            className="sheet-backdrop"
-            initial={{ opacity: 0 }}
-            animate={{ opacity: 1 }}
-            exit={{ opacity: 0 }}
-            transition={{ duration: 0.2, ease: ENTER_EASE }}
-            onClick={() => setSheetOpen(false)}
-          >
-            <motion.div
-              role="dialog"
-              aria-modal="true"
-              aria-label="Change day details"
-              className="sheet-panel stack-16"
-              initial={{ opacity: 0, y: 24, scale: 0.98 }}
-              animate={{ opacity: 1, y: 0, scale: 1 }}
-              exit={{ opacity: 0, y: 20, scale: 0.98 }}
-              transition={{ duration: 0.28, ease: ENTER_EASE }}
-              onClick={(e) => e.stopPropagation()}
-            >
-              <div className="row-between">
-                <h2 className="h-section">Change details</h2>
-                <button type="button" className="btn btn-ghost" onClick={() => setSheetOpen(false)}>
-                  Close
-                </button>
-              </div>
-
-              <div className="form-grid">
-                <div className="field">
-                  <label className="field-label" htmlFor="today-occasion">Occasion</label>
-                  <select
-                    id="today-occasion"
-                    name="occasion"
-                    className="select"
-                    value={ctx.occasion}
-                    onChange={(e) => setCtx({ ...ctx, occasion: e.target.value })}
-                  >
-                    {OCCASIONS.map((o) => (
-                      <option key={o.value} value={o.value}>{o.label}</option>
-                    ))}
-                  </select>
-                </div>
-
-                <div className="field">
-                  <label className="field-label" htmlFor="today-weather">Weather</label>
-                  <select
-                    id="today-weather"
-                    name="weather"
-                    className="select"
-                    value={ctx.weather}
-                    onChange={(e) => setCtx({ ...ctx, weather: e.target.value })}
-                  >
-                    {WEATHER_OPTIONS.map((w) => (
-                      <option key={w.value} value={w.value}>{w.label}</option>
-                    ))}
-                  </select>
-                </div>
-
-                <div className="field">
-                  <label className="field-label" htmlFor="today-temp">Temperature (C)</label>
-                  <input
-                    id="today-temp"
-                    name="temperature_c"
-                    type="number"
-                    className="input"
-                    value={ctx.temperature_c}
-                    onChange={(e) => setCtx({ ...ctx, temperature_c: Number(e.target.value) })}
-                  />
-                </div>
-
-                <div className="field">
-                  <label className="field-label" htmlFor="today-time">Time of day</label>
-                  <select
-                    id="today-time"
-                    name="time_of_day"
-                    className="select"
-                    value={ctx.time_of_day}
-                    onChange={(e) => setCtx({ ...ctx, time_of_day: e.target.value })}
-                  >
-                    {TIME_OPTIONS.map((t) => (
-                      <option key={t} value={t}>{formatLabel(t)}</option>
-                    ))}
-                  </select>
-                </div>
-
-                <div className="field">
-                  <label className="field-label" htmlFor="today-season">Season</label>
-                  <select
-                    id="today-season"
-                    name="season"
-                    className="select"
-                    value={ctx.season}
-                    onChange={(e) => setCtx({ ...ctx, season: e.target.value })}
-                  >
-                    {SEASONS.map((s) => (
-                      <option key={s} value={s}>{formatLabel(s)}</option>
-                    ))}
-                  </select>
-                </div>
-
-                <div className="field">
-                  <label className="field-label" htmlFor="today-activity">Activity</label>
-                  <select
-                    id="today-activity"
-                    name="activity"
-                    className="select"
-                    value={ctx.activity}
-                    onChange={(e) => setCtx({ ...ctx, activity: e.target.value })}
-                  >
-                    {ACTIVITY_OPTIONS.map((a) => (
-                      <option key={a} value={a}>{formatLabel(a)}</option>
-                    ))}
-                  </select>
-                </div>
-
-                <div className="field">
-                  <label className="field-label" htmlFor="today-vibe">Mood</label>
-                  <select
-                    id="today-vibe"
-                    name="vibe"
-                    className="select"
-                    value={ctx.vibe}
-                    onChange={(e) => setCtx({ ...ctx, vibe: e.target.value })}
-                  >
-                    {VIBE_OPTIONS.map((v) => (
-                      <option key={v.value} value={v.value}>{v.label}</option>
-                    ))}
-                  </select>
-                </div>
-
-                <div className="field">
-                  <label className="field-label" htmlFor="today-preset">Weight preset</label>
-                  <select
-                    id="today-preset"
-                    name="weight_preset"
-                    className="select"
-                    value={ctx.weight_preset}
-                    onChange={(e) => setCtx({ ...ctx, weight_preset: e.target.value })}
-                  >
-                    {WEIGHT_PRESETS.map((p) => (
-                      <option key={p.value} value={p.value}>{p.label}</option>
-                    ))}
-                  </select>
-                </div>
-              </div>
-
-              <div className="stack-8">
-                <label className="checkbox-row" style={{ borderBottom: "none", padding: "4px 0" }}>
-                  <input
-                    id="today-ac"
-                    type="checkbox"
-                    checked={ctx.indoor_ac}
-                    onChange={(e) => setCtx({ ...ctx, indoor_ac: e.target.checked })}
-                  />
-                  <span>Air-conditioned room indoors</span>
-                </label>
-                <label className="checkbox-row" style={{ borderBottom: "none", padding: "4px 0" }}>
-                  <input
-                    id="today-closed"
-                    type="checkbox"
-                    checked={ctx.require_closed_footwear}
-                    onChange={(e) => setCtx({ ...ctx, require_closed_footwear: e.target.checked })}
-                  />
-                  <span>Require closed footwear</span>
-                </label>
-                <label className="checkbox-row" style={{ borderBottom: "none", padding: "4px 0" }}>
-                  <input
-                    id="today-strict"
-                    type="checkbox"
-                    checked={ctx.strict_formality}
-                    onChange={(e) => setCtx({ ...ctx, strict_formality: e.target.checked })}
-                  />
-                  <span>Enforce occasion formality floor</span>
-                </label>
-              </div>
-
-              <div className="row-12">
-                <button
-                  type="button"
-                  className="btn btn-primary"
-                  onClick={() => {
-                    setSheetOpen(false);
-                    void fetchSuggestions(ctx);
-                  }}
-                >
-                  Update suggestions
-                </button>
-              </div>
-            </motion.div>
-          </motion.div>
         )}
-      </AnimatePresence>
+      </SkeletonCrossfade>
+
+      <BottomSheet
+        open={sheetOpen}
+        label="Change day details"
+        onClose={() => setSheetOpen(false)}
+      >
+        <div className="row-between">
+          <h2 className="h-section">Change details</h2>
+          <button type="button" className="btn btn-ghost" onClick={() => setSheetOpen(false)}>
+            Close
+          </button>
+        </div>
+
+        <div className="form-grid">
+          <div className="field">
+            <label className="field-label" htmlFor="today-occasion">Occasion</label>
+            <select
+              id="today-occasion"
+              className="select"
+              value={ctx.occasion}
+              onChange={(e) => setCtx({ ...ctx, occasion: e.target.value })}
+            >
+              {OCCASIONS.map((o) => (
+                <option key={o.value} value={o.value}>{o.label}</option>
+              ))}
+            </select>
+          </div>
+
+          <div className="field">
+            <label className="field-label" htmlFor="today-weather">Weather</label>
+            <select
+              id="today-weather"
+              className="select"
+              value={ctx.weather}
+              onChange={(e) => setCtx({ ...ctx, weather: e.target.value })}
+            >
+              {WEATHER_OPTIONS.map((w) => (
+                <option key={w.value} value={w.value}>{w.label}</option>
+              ))}
+            </select>
+          </div>
+
+          <div className="field">
+            <label className="field-label" htmlFor="today-temp">Temperature (C)</label>
+            <input
+              id="today-temp"
+              type="number"
+              className="input"
+              value={ctx.temperature_c}
+              onChange={(e) => setCtx({ ...ctx, temperature_c: Number(e.target.value) })}
+            />
+          </div>
+
+          <div className="field">
+            <label className="field-label" htmlFor="today-time">Time of day</label>
+            <select
+              id="today-time"
+              className="select"
+              value={ctx.time_of_day}
+              onChange={(e) => setCtx({ ...ctx, time_of_day: e.target.value })}
+            >
+              {TIME_OPTIONS.map((t) => (
+                <option key={t} value={t}>{formatLabel(t)}</option>
+              ))}
+            </select>
+          </div>
+
+          <div className="field">
+            <label className="field-label" htmlFor="today-season">Season</label>
+            <select
+              id="today-season"
+              className="select"
+              value={ctx.season}
+              onChange={(e) => setCtx({ ...ctx, season: e.target.value })}
+            >
+              {SEASONS.map((s) => (
+                <option key={s} value={s}>{formatLabel(s)}</option>
+              ))}
+            </select>
+          </div>
+
+          <div className="field">
+            <label className="field-label" htmlFor="today-activity">Activity</label>
+            <select
+              id="today-activity"
+              className="select"
+              value={ctx.activity}
+              onChange={(e) => setCtx({ ...ctx, activity: e.target.value })}
+            >
+              {ACTIVITY_OPTIONS.map((a) => (
+                <option key={a} value={a}>{formatLabel(a)}</option>
+              ))}
+            </select>
+          </div>
+
+          <div className="field">
+            <label className="field-label" htmlFor="today-vibe">Mood</label>
+            <select
+              id="today-vibe"
+              className="select"
+              value={ctx.vibe}
+              onChange={(e) => setCtx({ ...ctx, vibe: e.target.value })}
+            >
+              {VIBE_OPTIONS.map((v) => (
+                <option key={v.value} value={v.value}>{v.label}</option>
+              ))}
+            </select>
+          </div>
+
+          <div className="field">
+            <label className="field-label" htmlFor="today-preset">Weight preset</label>
+            <select
+              id="today-preset"
+              className="select"
+              value={ctx.weight_preset}
+              onChange={(e) => setCtx({ ...ctx, weight_preset: e.target.value })}
+            >
+              {WEIGHT_PRESETS.map((p) => (
+                <option key={p.value} value={p.value}>{p.label}</option>
+              ))}
+            </select>
+          </div>
+        </div>
+
+        <div className="stack-8">
+          <label className="checkbox-row" style={{ borderBottom: "none", padding: "4px 0" }}>
+            <input
+              type="checkbox"
+              checked={ctx.indoor_ac}
+              onChange={(e) => setCtx({ ...ctx, indoor_ac: e.target.checked })}
+            />
+            <span>Air-conditioned room indoors</span>
+          </label>
+          <label className="checkbox-row" style={{ borderBottom: "none", padding: "4px 0" }}>
+            <input
+              type="checkbox"
+              checked={ctx.require_closed_footwear}
+              onChange={(e) => setCtx({ ...ctx, require_closed_footwear: e.target.checked })}
+            />
+            <span>Require closed footwear</span>
+          </label>
+          <label className="checkbox-row" style={{ borderBottom: "none", padding: "4px 0" }}>
+            <input
+              type="checkbox"
+              checked={ctx.strict_formality}
+              onChange={(e) => setCtx({ ...ctx, strict_formality: e.target.checked })}
+            />
+            <span>Enforce occasion formality floor</span>
+          </label>
+        </div>
+
+        <div className="row-12">
+          <button
+            type="button"
+            className="btn btn-primary"
+            onClick={() => {
+              setSheetOpen(false);
+              void fetchSuggestions(ctx);
+            }}
+          >
+            Update suggestions
+          </button>
+        </div>
+      </BottomSheet>
     </section>
   );
 };

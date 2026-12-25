@@ -52,7 +52,22 @@
   --ink: #F3F0F1;
   --accent: #EE929E;
 
-  --shadow-float: 0 16px 40px color-mix(in srgb, var(--bg) 68%, transparent);
+  --shadow-float: 0 16px 40px color-mix(in srgb, var(--bg) 72%, transparent);
+}
+
+/* Disable default crossfade so the circular View Transition wipe runs cleanly */
+::view-transition-old(root),
+::view-transition-new(root) {
+  animation: none;
+  mix-blend-mode: normal;
+}
+
+::view-transition-new(root) {
+  z-index: 999;
+}
+
+::view-transition-old(root) {
+  z-index: 1;
 }
 
 *,
@@ -110,12 +125,10 @@ code,
   font-variant-numeric: slashed-zero tabular-nums;
 }
 
-/* Opening quote hang */
 .pull-quote {
   hanging-punctuation: first;
 }
 
-/* Selection highlight padding without shifting alignment */
 ::selection {
   background: var(--accent);
   color: var(--bg);

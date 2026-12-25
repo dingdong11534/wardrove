@@ -1,8 +1,9 @@
-import React, { useCallback, useEffect, useState } from "react";
-import { MotionConfig } from "motion/react";
+import { useCallback, useEffect, useState } from "react";
+import { AnimatePresence, MotionConfig, motion } from "motion/react";
 import { api, ApiError } from "./api";
 import type { Garment, ThemeMode } from "./types";
-import { DesktopHeader, MobileBottomNav, type AppScreen } from "./components/Navigation";
+import { BASE_DURATIONS, ENTER_EASE } from "./motion";
+import { DialNav, type AppScreen, type DialSide } from "./components/DialNav";
 import { ToastStack, type ToastMessage } from "./components/Shared";
 import { TodayScreen } from "./views/TodayScreen";
 import { WardrobeScreen } from "./views/WardrobeScreen";
@@ -11,24 +12,66 @@ import { ItemDetailScreen } from "./views/ItemDetailScreen";
 import { OutfitBuilderScreen } from "./views/OutfitBuilderScreen";
 import { PlannerScreen } from "./views/PlannerScreen";
 import { SettingsScreen } from "./views/SettingsScreen";
+import { MotionLabScreen } from "./views/MotionLabScreen";
 
 export default function App() {
-  const [screen, setScreen] = useState<AppScreen>("today");
+  const [screen, setScreen] = useState<AppScreen>(() => {
+    if (import.meta.env.DEV && window.location.hash === "#motion-lab") return "lab";
+    return "today";
+  });
   const [garments, setGarments] = useState<Garment[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
   const [isOffline, setIsOffline] = useState(false);
   const [selectedGarmentId, setSelectedGarmentId] = useState<string | null>(null);
   const [toasts, setToasts] = useState<ToastMessage[]>([]);
+  const [dialSide, setDialSide] = useState<DialSide>(() => {
+    try {
+      const saved = window.localStorage.getItem("wardrobe-dial-side");
+      if (saved === "left" || saved === "right") return saved;
+    } catch {
+      // ignore
+    }
+    return "right";
+  });
   const [theme, setTheme] = useState<ThemeMode>(() => {
     try {
       const saved = window.localStorage.getItem("wardrobe-theme");
       if (saved === "light" || saved === "dark" || saved === "system") return saved;
     } catch {
-      // ignore storage errors
+      // ignore
     }
     return "light";
   });
+
+  // Sync #motion-lab hash navigation in development only
+  useEffect(() => {
+    if (!import.meta.env.DEV) return;
+    const onHash = () => {
+      if (window.location.hash === "#motion-lab") setScreen("lab");
+    };
+    window.addEventListener("hashchange", onHash);
+    return () => window.removeEventListener("hashchange", onHash);
+  }, []);
+
+  const navigate = useCallback((next: AppScreen) => {
+    if (import.meta.env.DEV && next === "lab") {
+      window.location.hash = "motion-lab";
+    } else if (window.location.hash === "#motion-lab") {
+      window.history.replaceState(null, "", window.location.pathname + window.location.search);
+    }
+    setScreen(next);
+    window.scrollTo({ top: 0, behavior: "auto" });
+  }, []);
+
+  const handleDialSideChange = useCallback((next: DialSide) => {
+    setDialSide(next);
+    try {
+      window.localStorage.setItem("wardrobe-dial-side", next);
+    } catch {
+      // ignore
+    }
+  }, []);
 
   const applyThemeDom = useCallback((next: ThemeMode) => {
     const resolved =
@@ -49,7 +92,7 @@ export default function App() {
     applyThemeDom(theme);
   }, [theme, applyThemeDom]);
 
-  // Dark mode wipe originating from the toggle switch when supported
+  // 500ms circular dark mode wipe originating from the toggle switch
   const handleThemeChange = useCallback(
     (next: ThemeMode, origin?: { x: number; y: number }) => {
       const reduced = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
@@ -74,7 +117,11 @@ export default function App() {
                   `circle(${endRadius}px at ${origin.x}px ${origin.y}px)`,
                 ],
               },
-              { duration: 320, easing: "cubic-bezier(0.23, 1, 0.32, 1)", pseudoElement: "::view-transition-new(root)" }
+              {
+                duration: BASE_DURATIONS.wipe * 1000,
+                easing: "cubic-bezier(0.23, 1, 0.32, 1)",
+                pseudoElement: "::view-transition-new(root)",
+              }
             );
           })
           .catch(() => {
@@ -100,7 +147,7 @@ export default function App() {
       ]);
       window.setTimeout(() => {
         dismissToast(id);
-      }, opts?.onUndo ? 6500 : 4500);
+      }, opts?.onUndo ? 6500 : 4200);
     },
     [dismissToast]
   );
@@ -144,9 +191,9 @@ export default function App() {
   };
 
   const handleDeleteItem = async (g: Garment) => {
+    const prevList = garments;
+    setGarments((cur) => cur.filter((x) => x.id !== g.id));
     try {
-      const prevList = garments;
-      setGarments((cur) => cur.filter((x) => x.id !== g.id));
       const res = await api.deleteGarment(g.id);
       const affCount = res.affected_outfits?.length || 0;
       notify(
@@ -197,12 +244,20 @@ export default function App() {
     });
   };
 
+  const resolvedTheme: "light" | "dark" =
+    theme === "dark" ||
+    (theme === "system" &&
+      typeof window !== "undefined" &&
+      window.matchMedia("(prefers-color-scheme: dark)").matches)
+      ? "dark"
+      : "light";
+
   return (
     <MotionConfig reducedMotion="user">
       <div className="app-shell">
-        <DesktopHeader activeScreen={screen} onNavigate={setScreen} />
+        <DialNav activeScreen={screen} dialSide={dialSide} onNavigate={navigate} />
 
-        {isOffline && screen !== "wardrobe" && screen !== "today" && (
+        {isOffline && screen !== "wardrobe" && screen !== "today" && screen !== "lab" && (
           <div className="offline-banner" role="alert">
             <span>Local server is offline. Start the backend on port 8000 to sync changes.</span>
             <button type="button" className="btn" onClick={() => void loadWardrobe()}>
@@ -212,96 +267,116 @@ export default function App() {
         )}
 
         <main className="page-main">
-          {screen === "today" && (
-            <TodayScreen
-              garments={garments}
-              isOffline={isOffline}
-              onOpenItem={(g) => {
-                setSelectedGarmentId(g.id);
-                setScreen("item");
-              }}
-              onOpenAdd={() => setScreen("add")}
-              onOutfitChanged={() => void loadWardrobe()}
-              notify={(msg) => notify(msg)}
-            />
-          )}
+          <AnimatePresence mode="wait" initial={false}>
+            <motion.div
+              key={screen === "item" ? `item-${selectedGarmentId}` : screen}
+              initial={{ opacity: 0, y: 8 }}
+              animate={{ opacity: 1, y: 0 }}
+              exit={{ opacity: 0, y: -8 }}
+              transition={{ duration: BASE_DURATIONS.screen, ease: ENTER_EASE }}
+            >
+              {screen === "today" && (
+                <TodayScreen
+                  garments={garments}
+                  isOffline={isOffline}
+                  onOpenItem={(g) => {
+                    setSelectedGarmentId(g.id);
+                    navigate("item");
+                  }}
+                  onOpenAdd={() => navigate("add")}
+                  onOutfitChanged={() => void loadWardrobe()}
+                  notify={(msg) => notify(msg)}
+                />
+              )}
 
-          {screen === "wardrobe" && (
-            <WardrobeScreen
-              garments={garments}
-              loading={loading}
-              error={error}
-              isOffline={isOffline}
-              onRetry={() => void loadWardrobe()}
-              onOpenItem={(g) => {
-                setSelectedGarmentId(g.id);
-                setScreen("item");
-              }}
-              onOpenAdd={() => setScreen("add")}
-              onOpenBuilder={() => setScreen("builder")}
-              onToggleWash={(g) => void handleToggleWash(g)}
-              onDeleteItem={(g) => void handleDeleteItem(g)}
-            />
-          )}
+              {screen === "wardrobe" && (
+                <WardrobeScreen
+                  garments={garments}
+                  loading={loading}
+                  error={error}
+                  isOffline={isOffline}
+                  onRetry={() => void loadWardrobe()}
+                  onOpenItem={(g) => {
+                    setSelectedGarmentId(g.id);
+                    navigate("item");
+                  }}
+                  onOpenAdd={() => navigate("add")}
+                  onOpenBuilder={() => navigate("builder")}
+                  onToggleWash={(g) => void handleToggleWash(g)}
+                  onDeleteItem={(g) => void handleDeleteItem(g)}
+                />
+              )}
 
-          {screen === "add" && (
-            <AddItemScreen
-              isOffline={isOffline}
-              onItemSaved={handleItemSaved}
-              onDone={() => setScreen("wardrobe")}
-              notify={(msg) => notify(msg)}
-            />
-          )}
+              {screen === "add" && (
+                <AddItemScreen
+                  isOffline={isOffline}
+                  onItemSaved={handleItemSaved}
+                  onDone={() => navigate("wardrobe")}
+                  notify={(msg) => notify(msg)}
+                />
+              )}
 
-          {screen === "item" && selectedGarmentId && (
-            <ItemDetailScreen
-              garmentId={selectedGarmentId}
-              onBack={() => setScreen("wardrobe")}
-              onUpdated={handleItemSaved}
-              onDeleted={(id, affectedCount) => {
-                setGarments((prev) => prev.filter((x) => x.id !== id));
-                setScreen("wardrobe");
-                notify(
-                  affectedCount > 0
-                    ? `Item deleted (${affectedCount} ${affectedCount === 1 ? "outfit" : "outfits"} kept with missing piece)`
-                    : "Item deleted"
-                );
-              }}
-              onOpenPlanner={() => setScreen("planner")}
-              notify={(msg) => notify(msg)}
-            />
-          )}
+              {screen === "item" && selectedGarmentId && (
+                <ItemDetailScreen
+                  garmentId={selectedGarmentId}
+                  onBack={() => navigate("wardrobe")}
+                  onUpdated={handleItemSaved}
+                  onDeleted={(id, affectedCount) => {
+                    setGarments((prev) => prev.filter((x) => x.id !== id));
+                    navigate("wardrobe");
+                    notify(
+                      affectedCount > 0
+                        ? `Item deleted (${affectedCount} ${affectedCount === 1 ? "outfit" : "outfits"} kept with missing piece)`
+                        : "Item deleted"
+                    );
+                  }}
+                  onOpenPlanner={() => navigate("planner")}
+                  notify={(msg) => notify(msg)}
+                />
+              )}
 
-          {screen === "builder" && (
-            <OutfitBuilderScreen
-              garments={garments}
-              isOffline={isOffline}
-              onBack={() => setScreen("wardrobe")}
-              onSaved={() => void loadWardrobe()}
-              notify={(msg) => notify(msg)}
-            />
-          )}
+              {screen === "builder" && (
+                <OutfitBuilderScreen
+                  garments={garments}
+                  isOffline={isOffline}
+                  onBack={() => navigate("wardrobe")}
+                  onSaved={() => void loadWardrobe()}
+                  notify={(msg) => notify(msg)}
+                />
+              )}
 
-          {screen === "planner" && (
-            <PlannerScreen
-              isOffline={isOffline}
-              onOpenBuilder={() => setScreen("builder")}
-              notify={notify}
-            />
-          )}
+              {screen === "planner" && (
+                <PlannerScreen
+                  isOffline={isOffline}
+                  onOpenBuilder={() => navigate("builder")}
+                  notify={notify}
+                />
+              )}
 
-          {screen === "settings" && (
-            <SettingsScreen
-              theme={theme}
-              isOffline={isOffline}
-              onThemeChange={handleThemeChange}
-              onDataErased={() => void loadWardrobe()}
-              notify={(msg) => notify(msg)}
-            />
-          )}
+              {screen === "settings" && (
+                <SettingsScreen
+                  theme={theme}
+                  dialSide={dialSide}
+                  isOffline={isOffline}
+                  onThemeChange={handleThemeChange}
+                  onDialSideChange={handleDialSideChange}
+                  onDataErased={() => void loadWardrobe()}
+                  notify={(msg) => notify(msg)}
+                />
+              )}
+
+              {import.meta.env.DEV && screen === "lab" && (
+                <MotionLabScreen
+                  garments={garments}
+                  theme={resolvedTheme}
+                  onThemeChange={handleThemeChange}
+                  onExit={() => navigate("today")}
+                />
+              )}
+            </motion.div>
+          </AnimatePresence>
         </main>
 
-        <MobileBottomNav activeScreen={screen} onNavigate={setScreen} />
         <ToastStack toasts={toasts} onDismiss={dismissToast} />
       </div>
     </MotionConfig>

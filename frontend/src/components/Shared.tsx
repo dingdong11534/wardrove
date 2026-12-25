@@ -1,8 +1,15 @@
 import React, { useEffect, useState } from "react";
-import { motion, AnimatePresence } from "motion/react";
+import { AnimatePresence, motion } from "motion/react";
+import {
+  BASE_DURATIONS,
+  ENTER_EASE,
+  MOVE_EASE,
+  scaleDuration,
+  useMotionScale,
+  useReducedMotionPref,
+} from "../motion";
 
-export const ENTER_EASE: [number, number, number, number] = [0.23, 1, 0.32, 1];
-export const MOVE_EASE: [number, number, number, number] = [0.77, 0, 0.175, 1];
+export { ENTER_EASE, MOVE_EASE };
 
 export interface ToastMessage {
   id: string;
@@ -11,77 +18,109 @@ export interface ToastMessage {
   onUndo?: () => void;
 }
 
-/** Max 3 visible toasts stacked cleanly, floating shadow only. */
+/**
+ * Stacked toast deck: newest toast slides up 24px, older toasts shrink and peek behind.
+ * Max 3 visible.
+ */
 export const ToastStack: React.FC<{
   toasts: ToastMessage[];
   onDismiss: (id: string) => void;
 }> = ({ toasts, onDismiss }) => {
+  const scale = useMotionScale();
   const visible = toasts.slice(-3);
+  const count = visible.length;
+
   return (
     <div className="toast-stack" role="status" aria-live="polite">
       <AnimatePresence initial={false}>
-        {visible.map((t) => (
-          <motion.div
-            key={t.id}
-            layout
-            initial={{ opacity: 0, y: 12, scale: 0.95 }}
-            animate={{ opacity: 1, y: 0, scale: 1 }}
-            exit={{ opacity: 0, y: 8, scale: 0.95 }}
-            transition={{ duration: 0.2, ease: ENTER_EASE }}
-            className="toast-item"
-          >
-            <span>{t.text}</span>
-            {t.onUndo && (
-              <button
-                type="button"
-                className="toast-undo-btn"
-                onClick={() => {
-                  t.onUndo?.();
-                  onDismiss(t.id);
-                }}
-              >
-                {t.undoLabel || "Undo"}
-              </button>
-            )}
-          </motion.div>
-        ))}
+        {visible.map((t, idx) => {
+          const depth = count - 1 - idx; // 0 = newest (front), 1 = behind, 2 = furthest back
+          return (
+            <motion.div
+              key={t.id}
+              initial={{ opacity: 0, y: 24, scale: 0.96 }}
+              animate={{
+                opacity: Math.max(0.55, 1 - depth * 0.2),
+                y: -depth * 10,
+                scale: 1 - depth * 0.055,
+              }}
+              exit={{ opacity: 0, y: 24, scale: 0.94 }}
+              transition={{
+                duration: scaleDuration(BASE_DURATIONS.toast, scale),
+                ease: ENTER_EASE,
+              }}
+              style={{
+                zIndex: 10 + idx,
+                position: depth === 0 ? "relative" : "absolute",
+                bottom: 0,
+                transformOrigin: "bottom center",
+                pointerEvents: depth === 0 ? "auto" : "none",
+              }}
+              className="toast-item"
+            >
+              <span>{t.text}</span>
+              {t.onUndo && (
+                <button
+                  type="button"
+                  className="toast-undo-btn"
+                  onClick={() => {
+                    t.onUndo?.();
+                    onDismiss(t.id);
+                  }}
+                >
+                  {t.undoLabel || "Undo"}
+                </button>
+              )}
+            </motion.div>
+          );
+        })}
       </AnimatePresence>
     </div>
   );
 };
 
-/** SVG checkmark draw animation used strictly when an item or outfit is saved. */
-export const CheckmarkDraw: React.FC<{ size?: number }> = ({ size = 18 }) => (
-  <svg
-    width={size}
-    height={size}
-    viewBox="0 0 24 24"
-    fill="none"
-    stroke="currentColor"
-    strokeWidth={2.2}
-    strokeLinecap="round"
-    strokeLinejoin="round"
-    aria-hidden="true"
-  >
-    <motion.path
-      d="M5 12.5l4.5 4.5L19 7.5"
-      initial={{ pathLength: 0 }}
-      animate={{ pathLength: 1 }}
-      transition={{ duration: 0.28, ease: ENTER_EASE }}
-    />
-  </svg>
-);
+/** 24px SVG checkmark stroke draw animation over 400ms. */
+export const CheckmarkDraw: React.FC<{ size?: number; strokeWidth?: number }> = ({
+  size = 24,
+  strokeWidth = 2.4,
+}) => {
+  const scale = useMotionScale();
+  return (
+    <svg
+      width={size}
+      height={size}
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth={strokeWidth}
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden="true"
+    >
+      <motion.path
+        d="M4.5 12.5l5 5L19.5 7"
+        initial={{ pathLength: 0 }}
+        animate={{ pathLength: 1 }}
+        transition={{
+          duration: scaleDuration(BASE_DURATIONS.check, scale),
+          ease: ENTER_EASE,
+        }}
+      />
+    </svg>
+  );
+};
 
 const DECODE_CHARS = "abcdefghijklmnopqrstuvwxyz";
 
 /**
- * Text decode effect strictly for AI-detected tag fields while processing settles.
- * Runs once, under 600ms, never on headings.
+ * Text decode effect strictly for detected tag fields: resolves left to right over 600ms.
+ * Never used on headings. Skips scrambling under prefers-reduced-motion.
  */
 export const TextDecodeValue: React.FC<{ value: string; active: boolean }> = ({
   value,
   active,
 }) => {
+  const scale = useMotionScale();
   const [display, setDisplay] = useState(value);
 
   useEffect(() => {
@@ -89,15 +128,22 @@ export const TextDecodeValue: React.FC<{ value: string; active: boolean }> = ({
       setDisplay(value);
       return;
     }
-    const reduced =
-      typeof window !== "undefined" &&
-      window.matchMedia("(prefers-reduced-motion: reduce)").matches;
-    if (reduced) {
+    if (useReducedMotionPref()) {
       setDisplay(value);
       return;
     }
+    const totalMs = BASE_DURATIONS.decode * 1000 * scale;
+    const totalFrames = 15;
+    const stepMs = Math.max(16, totalMs / totalFrames);
     let frame = 0;
-    const totalFrames = 10;
+
+    setDisplay(
+      value
+        .split("")
+        .map((ch, i) => (ch === " " || ch === "-" ? ch : DECODE_CHARS[(i * 7) % DECODE_CHARS.length]))
+        .join("")
+    );
+
     const interval = window.setInterval(() => {
       frame += 1;
       if (frame >= totalFrames) {
@@ -110,13 +156,14 @@ export const TextDecodeValue: React.FC<{ value: string; active: boolean }> = ({
         .split("")
         .map((ch, idx) => {
           if (idx < revealCount || ch === " " || ch === "-") return ch;
-          return DECODE_CHARS[(frame + idx * 7) % DECODE_CHARS.length];
+          return DECODE_CHARS[(frame * 3 + idx * 7) % DECODE_CHARS.length];
         })
         .join("");
       setDisplay(next);
-    }, 45);
+    }, stepMs);
+
     return () => window.clearInterval(interval);
-  }, [value, active]);
+  }, [value, active, scale]);
 
   return <>{display}</>;
 };
@@ -133,6 +180,49 @@ export const WardrobeSkeleton: React.FC<{ count?: number }> = ({ count = 10 }) =
     ))}
   </div>
 );
+
+/** Crossfades skeleton cleanly into final content with zero layout jump. */
+export const SkeletonCrossfade: React.FC<{
+  loading: boolean;
+  skeleton: React.ReactNode;
+  children: React.ReactNode;
+}> = ({ loading, skeleton, children }) => {
+  const scale = useMotionScale();
+  return (
+    <div className="skeleton-stage">
+      <AnimatePresence mode="sync" initial={false}>
+        {loading ? (
+          <motion.div
+            key="skeleton"
+            className="skeleton-layer"
+            initial={{ opacity: 1 }}
+            animate={{ opacity: 1 }}
+            exit={{ opacity: 0 }}
+            transition={{
+              duration: scaleDuration(BASE_DURATIONS.skeleton, scale),
+              ease: ENTER_EASE,
+            }}
+          >
+            {skeleton}
+          </motion.div>
+        ) : (
+          <motion.div
+            key="content"
+            initial={{ opacity: 0 }}
+            animate={{ opacity: 1 }}
+            exit={{ opacity: 0 }}
+            transition={{
+              duration: scaleDuration(BASE_DURATIONS.skeleton, scale),
+              ease: ENTER_EASE,
+            }}
+          >
+            {children}
+          </motion.div>
+        )}
+      </AnimatePresence>
+    </div>
+  );
+};
 
 /** Reusable empty / error / offline message block with zero box-card clutter. */
 export const StateNotice: React.FC<{

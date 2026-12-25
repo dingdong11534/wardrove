@@ -1,9 +1,12 @@
 import React, { useMemo, useRef, useState } from "react";
-import { motion } from "motion/react";
+import { motion, useMotionValue } from "motion/react";
 import { api } from "../api";
 import { formatLabel } from "../constants";
 import type { Garment } from "../types";
-import { CheckmarkDraw, ENTER_EASE, StateNotice } from "../components/Shared";
+import { BASE_SPRINGS, scaleSpring, useMotionScale } from "../motion";
+import { StateNotice } from "../components/Shared";
+import { ProgressButton } from "../components/ActionControls";
+import { OutfitMixer } from "../components/OutfitMixer";
 
 interface Props {
   garments: Garment[];
@@ -23,6 +26,136 @@ const ROLE_FILTERS = [
   { value: "footwear", label: "Shoes" },
 ];
 
+const DraggableGarmentCard: React.FC<{
+  g: Garment;
+  inCanvas: boolean;
+  canvasRef: React.RefObject<HTMLDivElement | null>;
+  onToggle: () => void;
+}> = ({ g, inCanvas, canvasRef, onToggle }) => {
+  const scale = useMotionScale();
+  const rotate = useMotionValue(0);
+  const img = g.image_thumb_url || g.image_processed_url || g.image_original_url;
+  const movedRef = useRef(false);
+
+  return (
+    <motion.div
+      drag
+      dragSnapToOrigin
+      dragElastic={0.22}
+      style={{ rotate }}
+      whileDrag={{ scale: 1.08, zIndex: 20, boxShadow: "var(--shadow-float)" }}
+      onDragStart={() => {
+        movedRef.current = true;
+      }}
+      onDrag={(_e, info) => {
+        rotate.set(Math.max(-6, Math.min(6, info.velocity.x / 120)));
+      }}
+      onDragEnd={(_e, info) => {
+        rotate.set(0);
+        const rect = canvasRef.current?.getBoundingClientRect();
+        if (
+          rect &&
+          info.point.x >= rect.left &&
+          info.point.x <= rect.right &&
+          info.point.y >= rect.top &&
+          info.point.y <= rect.bottom &&
+          !inCanvas
+        ) {
+          onToggle();
+        }
+        window.setTimeout(() => {
+          movedRef.current = false;
+        }, 40);
+      }}
+      transition={scaleSpring(BASE_SPRINGS.drag, scale)}
+      className="garment-tile"
+    >
+      <button
+        type="button"
+        className="garment-photo-frame"
+        style={{
+          outline: inCanvas ? "2px solid var(--accent)" : "none",
+          outlineOffset: 2,
+        }}
+        onClick={() => {
+          if (!movedRef.current) onToggle();
+        }}
+        aria-pressed={inCanvas}
+        aria-label={inCanvas ? `Remove ${g.name} from outfit` : `Add ${g.name} to outfit`}
+      >
+        {img ? (
+          <img
+            src={img}
+            alt={`${formatLabel(g.color_main)} ${formatLabel(g.category)}`}
+            width={240}
+            height={300}
+            draggable={false}
+          />
+        ) : (
+          <span className="garment-placeholder">{g.name}</span>
+        )}
+      </button>
+      <span className="text-small garment-name-btn two-line">{g.name}</span>
+      <span className="text-small text-muted">
+        {inCanvas ? "Added" : g.current_state === "ready" ? "Tap or drag" : formatLabel(g.current_state)}
+      </span>
+    </motion.div>
+  );
+};
+
+const DraggableCanvasSlot: React.FC<{
+  g: Garment;
+  onRemove: () => void;
+}> = ({ g, onRemove }) => {
+  const scale = useMotionScale();
+  const rotate = useMotionValue(0);
+  const img = g.image_thumb_url || g.image_processed_url || g.image_original_url;
+
+  return (
+    <motion.div
+      layout
+      drag
+      dragSnapToOrigin
+      style={{ rotate }}
+      whileDrag={{ scale: 1.08, zIndex: 15, boxShadow: "var(--shadow-float)" }}
+      onDrag={(_e, info) => {
+        rotate.set(Math.max(-6, Math.min(6, info.velocity.x / 120)));
+      }}
+      onDragEnd={() => rotate.set(0)}
+      transition={scaleSpring(BASE_SPRINGS.drag, scale)}
+      className="builder-canvas-slot"
+    >
+      <div className="garment-photo-frame">
+        {img ? (
+          <img
+            src={img}
+            alt={`${formatLabel(g.color_main)} ${formatLabel(g.category)}`}
+            width={300}
+            height={375}
+            draggable={false}
+          />
+        ) : (
+          <span className="garment-placeholder">{g.name}</span>
+        )}
+      </div>
+      <div className="row-between" style={{ gap: 8, flexWrap: "nowrap" }}>
+        <span className="text-small" style={{ flex: 1, minWidth: 0, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+          {g.name}
+        </span>
+        <button
+          type="button"
+          className="btn btn-ghost"
+          style={{ flexShrink: 0, minHeight: 36, padding: "0 8px", fontSize: 13 }}
+          onClick={onRemove}
+          aria-label={`Remove ${g.name}`}
+        >
+          Remove
+        </button>
+      </div>
+    </motion.div>
+  );
+};
+
 export const OutfitBuilderScreen: React.FC<Props> = ({
   garments,
   isOffline,
@@ -30,31 +163,23 @@ export const OutfitBuilderScreen: React.FC<Props> = ({
   onSaved,
   notify,
 }) => {
+  const scale = useMotionScale();
   const [selected, setSelected] = useState<Garment[]>([]);
   const [title, setTitle] = useState("");
   const [planDate, setPlanDate] = useState("");
   const [filterRole, setFilterRole] = useState("all");
-  const [saving, setSaving] = useState(false);
-  const [savedFlash, setSavedFlash] = useState(false);
+  const [savePhase, setSavePhase] = useState<"idle" | "progress" | "done">("idle");
   const [error, setError] = useState("");
-  const [tilts, setTilts] = useState<Record<string, number>>({});
   const canvasRef = useRef<HTMLDivElement>(null);
 
   const available = useMemo(
-    () =>
-      garments.filter((g) => {
-        if (filterRole !== "all" && g.role !== filterRole) return false;
-        return true;
-      }),
+    () => garments.filter((g) => filterRole === "all" || g.role === filterRole),
     [garments, filterRole]
   );
 
   const addToCanvas = (g: Garment) => {
-    setSelected((prev) => {
-      if (prev.some((x) => x.id === g.id)) return prev;
-      return [...prev, g];
-    });
-    setSavedFlash(false);
+    setSelected((prev) => (prev.some((x) => x.id === g.id) ? prev : [...prev, g]));
+    setSavePhase("idle");
   };
 
   const removeFromCanvas = (id: string) => {
@@ -67,7 +192,7 @@ export const OutfitBuilderScreen: React.FC<Props> = ({
       setError("Add at least one item to the canvas before saving.");
       return;
     }
-    setSaving(true);
+    setSavePhase("progress");
     setError("");
     try {
       const outfitTitle =
@@ -86,13 +211,13 @@ export const OutfitBuilderScreen: React.FC<Props> = ({
       if (planDate) {
         await api.upsertPlanner(planDate, { outfit_id: created.id, note: outfitTitle });
       }
-      setSavedFlash(true);
+      setSavePhase("done");
       onSaved();
       notify(planDate ? `Outfit saved and planned for ${planDate}` : "Outfit saved");
+      window.setTimeout(() => setSavePhase("idle"), 1500);
     } catch (err) {
+      setSavePhase("idle");
       setError(err instanceof Error ? err.message : "Could not save outfit.");
-    } finally {
-      setSaving(false);
     }
   };
 
@@ -104,7 +229,7 @@ export const OutfitBuilderScreen: React.FC<Props> = ({
             Outfit builder
           </h1>
           <p className="text-body text-muted">
-            Tap or drag garments onto the canvas, then name and save your outfit.
+            Mix strips below, or tap and drag garments onto the canvas.
           </p>
         </div>
         <button type="button" className="btn" onClick={onBack}>
@@ -120,220 +245,128 @@ export const OutfitBuilderScreen: React.FC<Props> = ({
           onAction={onBack}
         />
       ) : (
-        <div className="builder-layout">
-          {/* Canvas */}
-          <form className="stack-16" onSubmit={handleSave}>
-            <div
-              ref={canvasRef}
-              className="builder-canvas"
-              aria-label="Outfit canvas"
-              role="region"
-            >
-              {selected.length === 0 ? (
-                <div
-                  style={{
-                    gridColumn: "1 / -1",
-                    display: "flex",
-                    alignItems: "center",
-                    justifyContent: "center",
-                    minHeight: 220,
-                    textAlign: "center",
-                  }}
-                >
-                  <p className="text-body text-muted">
-                    Tap or drag items from your wardrobe onto this canvas.
-                  </p>
-                </div>
-              ) : (
-                selected.map((g) => {
-                  const img = g.image_thumb_url || g.image_processed_url || g.image_original_url;
-                  return (
-                    <motion.div
+        <>
+          <OutfitMixer
+            garments={garments}
+            onApplyCombination={(combo) => {
+              setSelected(combo);
+              setSavePhase("idle");
+            }}
+          />
+
+          <div className="builder-layout">
+            <form className="stack-16" onSubmit={handleSave}>
+              <div ref={canvasRef} className="builder-canvas" aria-label="Outfit canvas" role="region">
+                {selected.length === 0 ? (
+                  <div style={{ gridColumn: "1 / -1", display: "flex", alignItems: "center", justifyContent: "center", minHeight: 220, textAlign: "center" }}>
+                    <p className="text-body text-muted">
+                      Shuffle the mixer or tap garments to add them here.
+                    </p>
+                  </div>
+                ) : (
+                  selected.map((g) => (
+                    <DraggableCanvasSlot
                       key={g.id}
-                      layout
-                      drag
-                      dragSnapToOrigin
-                      whileDrag={{ scale: 1.04, zIndex: 10, boxShadow: "var(--shadow-float)" }}
-                      onDrag={(_e, info) => {
-                        const deg = Math.max(-6, Math.min(6, info.velocity.x / 180));
-                        setTilts((prev) => ({ ...prev, [g.id]: deg }));
-                      }}
-                      onDragEnd={() => {
-                        setTilts((prev) => ({ ...prev, [g.id]: 0 }));
-                      }}
-                      animate={{ rotate: tilts[g.id] || 0 }}
-                      transition={{ duration: 0.18, ease: ENTER_EASE }}
-                      className="builder-canvas-slot"
-                    >
-                      <div className="garment-photo-frame">
-                        {img ? (
-                          <img
-                            src={img}
-                            alt={`${formatLabel(g.color_main)} ${formatLabel(g.category)}`}
-                            width={300}
-                            height={375}
-                          />
-                        ) : (
-                          <span className="garment-placeholder">{g.name}</span>
-                        )}
-                      </div>
-                      <div className="row-between" style={{ gap: 8, flexWrap: "nowrap" }}>
-                        <span className="text-small" style={{ flex: 1, minWidth: 0, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
-                          {g.name}
-                        </span>
-                        <button
-                          type="button"
-                          className="btn btn-ghost"
-                          style={{ flexShrink: 0, minHeight: 36, padding: "0 8px", fontSize: 13 }}
-                          onClick={() => removeFromCanvas(g.id)}
-                          aria-label={`Remove ${g.name}`}
-                        >
-                          Remove
-                        </button>
-                      </div>
-                    </motion.div>
-                  );
-                })
-              )}
-            </div>
+                      g={g}
+                      onRemove={() => removeFromCanvas(g.id)}
+                    />
+                  ))
+                )}
+              </div>
 
-            <div className="field">
-              <label className="field-label" htmlFor="builder-title">
-                Outfit name (optional)
-              </label>
-              <input
-                id="builder-title"
-                name="outfit-title"
-                className="input"
-                value={title}
-                onChange={(e) => setTitle(e.target.value)}
-                placeholder="For example, Friday presentation"
-              />
-            </div>
+              <div className="field">
+                <label className="field-label" htmlFor="builder-title">Outfit name (optional)</label>
+                <input
+                  id="builder-title"
+                  className="input"
+                  value={title}
+                  onChange={(e) => setTitle(e.target.value)}
+                  placeholder="For example, Friday presentation"
+                />
+              </div>
 
-            <div className="field">
-              <label className="field-label" htmlFor="builder-date">
-                Assign to a day (optional)
-              </label>
-              <input
-                id="builder-date"
-                name="plan-date"
-                type="date"
-                className="input"
-                value={planDate}
-                onChange={(e) => setPlanDate(e.target.value)}
-              />
-            </div>
+              <div className="field">
+                <label className="field-label" htmlFor="builder-date">Assign to a day (optional)</label>
+                <input
+                  id="builder-date"
+                  type="date"
+                  className="input"
+                  value={planDate}
+                  onChange={(e) => setPlanDate(e.target.value)}
+                />
+              </div>
 
-            {error && <p className="text-small text-accent">{error}</p>}
+              {error && <p className="text-small text-accent">{error}</p>}
 
-            <div className="row-12">
-              <button
-                type="submit"
-                className="btn btn-primary"
-                disabled={saving || isOffline || selected.length === 0}
-              >
-                {savedFlash && <CheckmarkDraw size={16} />}
-                <span>{saving ? "Saving" : "Save outfit"}</span>
-              </button>
-              {selected.length > 0 && (
-                <button
-                  type="button"
-                  className="btn"
-                  onClick={() => {
-                    setSelected([]);
-                    setTitle("");
-                    setPlanDate("");
-                  }}
-                >
-                  Clear canvas
-                </button>
-              )}
-            </div>
-          </form>
-
-          {/* Picker grid */}
-          <div className="stack-16">
-            <div className="filter-strip" style={{ marginBottom: 0 }}>
-              {ROLE_FILTERS.map((f) => (
-                <button
-                  key={f.value}
-                  type="button"
-                  className="filter-tab"
-                  aria-pressed={filterRole === f.value}
-                  onClick={() => setFilterRole(f.value)}
-                >
-                  {f.label}
-                  {filterRole === f.value && <span className="filter-pill-indicator" />}
-                </button>
-              ))}
-            </div>
-
-            <div className="garment-grid" style={{ gridTemplateColumns: "repeat(auto-fill, minmax(136px, 1fr))" }}>
-              {available.map((g) => {
-                const img = g.image_thumb_url || g.image_processed_url || g.image_original_url;
-                const inCanvas = selected.some((x) => x.id === g.id);
-                return (
-                  <motion.div
-                    key={g.id}
-                    drag
-                    dragSnapToOrigin
-                    dragElastic={0.18}
-                    whileDrag={{ scale: 1.05, zIndex: 20, boxShadow: "var(--shadow-float)" }}
-                    onDrag={(_e, info) => {
-                      const deg = Math.max(-6, Math.min(6, info.velocity.x / 180));
-                      setTilts((prev) => ({ ...prev, [`p-${g.id}`]: deg }));
+              <div className="row-12">
+                <ProgressButton
+                  type="submit"
+                  phase={savePhase}
+                  progress={savePhase === "progress" ? 0.7 : savePhase === "done" ? 1 : 0}
+                  idleLabel="Save outfit"
+                  progressLabel="Saving"
+                  doneLabel="Saved"
+                  disabled={isOffline || selected.length === 0}
+                />
+                {selected.length > 0 && (
+                  <button
+                    type="button"
+                    className="btn"
+                    onClick={() => {
+                      setSelected([]);
+                      setTitle("");
+                      setPlanDate("");
                     }}
-                    onDragEnd={(_e, info) => {
-                      setTilts((prev) => ({ ...prev, [`p-${g.id}`]: 0 }));
-                      const rect = canvasRef.current?.getBoundingClientRect();
-                      if (
-                        rect &&
-                        info.point.x >= rect.left &&
-                        info.point.x <= rect.right &&
-                        info.point.y >= rect.top &&
-                        info.point.y <= rect.bottom
-                      ) {
-                        addToCanvas(g);
-                      }
-                    }}
-                    animate={{ rotate: tilts[`p-${g.id}`] || 0 }}
-                    className="garment-tile"
                   >
+                    Clear canvas
+                  </button>
+                )}
+              </div>
+            </form>
+
+            {/* Picker grid with true gliding layoutId pill */}
+            <div className="stack-16">
+              <div className="filter-strip" style={{ marginBottom: 0 }}>
+                {ROLE_FILTERS.map((f) => {
+                  const active = filterRole === f.value;
+                  return (
                     <button
+                      key={f.value}
                       type="button"
-                      className="garment-photo-frame"
-                      style={{
-                        outline: inCanvas ? "2px solid var(--accent)" : "none",
-                        outlineOffset: 2,
-                      }}
-                      onClick={() => (inCanvas ? removeFromCanvas(g.id) : addToCanvas(g))}
-                      aria-pressed={inCanvas}
-                      aria-label={inCanvas ? `Remove ${g.name} from outfit` : `Add ${g.name} to outfit`}
+                      className="filter-tab"
+                      aria-pressed={active}
+                      onClick={() => setFilterRole(f.value)}
                     >
-                      {img ? (
-                        <img
-                          src={img}
-                          alt={`${formatLabel(g.color_main)} ${formatLabel(g.category)}`}
-                          width={240}
-                          height={300}
+                      {active && (
+                        <motion.span
+                          layoutId="builder-filter-pill"
+                          className="filter-pill-bg"
+                          transition={scaleSpring(BASE_SPRINGS.pill, scale)}
                         />
-                      ) : (
-                        <span className="garment-placeholder">{g.name}</span>
                       )}
+                      <span style={{ position: "relative", zIndex: 1 }}>{f.label}</span>
                     </button>
-                    <span className="text-small" style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
-                      {g.name}
-                    </span>
-                    <span className="text-small text-muted">
-                      {inCanvas ? "Added" : g.current_state === "ready" ? "Tap or drag" : formatLabel(g.current_state)}
-                    </span>
-                  </motion.div>
-                );
-              })}
+                  );
+                })}
+              </div>
+
+              <div className="garment-grid" style={{ gridTemplateColumns: "repeat(auto-fill, minmax(140px, 1fr))" }}>
+                {available.map((g) => {
+                  const inCanvas = selected.some((x) => x.id === g.id);
+                  return (
+                    <DraggableGarmentCard
+                      key={g.id}
+                      g={g}
+                      inCanvas={inCanvas}
+                      canvasRef={canvasRef}
+                      onToggle={() => (inCanvas ? removeFromCanvas(g.id) : addToCanvas(g))}
+                    />
+                  );
+                })}
+              </div>
             </div>
           </div>
-        </div>
+        </>
       )}
     </section>
   );
