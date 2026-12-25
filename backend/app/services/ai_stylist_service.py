@@ -173,27 +173,61 @@ def _openai_tool_specs() -> list[dict[str, Any]]:
 
 
 def _gemini_tool_specs() -> list[dict[str, Any]]:
-    def _clean(node: Any) -> Any:
-        if isinstance(node, dict):
-            return {
-                k: _clean(v)
-                for k, v in node.items()
-                if k not in ("$defs", "title", "default", "additionalProperties", "pattern")
-            }
+    """Build valid Gemini OpenAPI functionDeclarations without stripping property named `title`."""
+    type_map = {
+        "string": "STRING",
+        "number": "NUMBER",
+        "integer": "INTEGER",
+        "boolean": "BOOLEAN",
+        "array": "ARRAY",
+        "object": "OBJECT",
+    }
+    drop_meta = {
+        "$defs",
+        "title",
+        "default",
+        "additionalProperties",
+        "pattern",
+        "minimum",
+        "maximum",
+        "minLength",
+        "maxLength",
+        "minItems",
+        "maxItems",
+    }
+
+    def _convert(node: Any) -> Any:
         if isinstance(node, list):
-            return [_clean(x) for x in node]
-        return node
+            return [_convert(x) for x in node]
+        if not isinstance(node, dict):
+            return node
+        # Convert Pydantic `T | None` anyOf into Gemini nullable type
+        if "anyOf" in node and isinstance(node["anyOf"], list):
+            non_null = [b for b in node["anyOf"] if isinstance(b, dict) and b.get("type") != "null"]
+            if non_null:
+                out = _convert(non_null[0])
+                out["nullable"] = True
+                return out
+        out: dict[str, Any] = {}
+        for k, v in node.items():
+            if k in drop_meta:
+                continue
+            if k == "properties" and isinstance(v, dict):
+                # Preserve property names verbatim (including "title"!)
+                out["properties"] = {pname: _convert(pschema) for pname, pschema in v.items()}
+            elif k == "type" and isinstance(v, str):
+                out["type"] = type_map.get(v, v.upper())
+            else:
+                out[k] = _convert(v)
+        return out
 
     decls = []
     for name, model in TOOL_SCHEMAS.items():
-        raw = model.model_json_schema()
-        decls.append(
-            {
-                "name": name,
-                "description": TOOL_DESCRIPTIONS[name],
-                "parameters": _clean(raw),
-            }
-        )
+        params = _convert(model.model_json_schema())
+        decl: dict[str, Any] = {"name": name, "description": TOOL_DESCRIPTIONS[name]}
+        if params.get("properties"):
+            decl["parameters"] = params
+        decls.append(decl)
     return [{"functionDeclarations": decls}]
 
 
@@ -730,13 +764,29 @@ def _pick_chat_model(provider: str, models: list[str], preferred: str = "") -> s
     if preferred and preferred in models:
         return preferred
     # Prefer standard text/chat capable models without hardcoding exact version strings
-    bad_hints = ("embedding", "tts", "whisper", "imagen", "aqa", "audio", "moderation", "guard")
+    bad_hints = ("embedding", "tts", "whisper", "imagen", "aqa", "audio", "moderation", "guard", "image")
     filtered = [m for m in models if not any(h in m.lower() for h in bad_hints)]
     pool = filtered or models
     if provider == "gemini":
-        flash = [m for m in pool if "flash" in m.lower() and "image" not in m.lower()]
+        # Prefer fast flash-lite models from the live list for snappy chat & tool calling
+        lite = [
+            m for m in pool
+            if "flash-lite" in m.lower() and "preview" not in m.lower() and "latest" not in m.lower()
+        ]
+        if lite:
+            return lite[-1]
+        lite_any = [m for m in pool if "flash-lite" in m.lower() and "preview" not in m.lower()]
+        if lite_any:
+            return lite_any[-1]
+        stable_flash = [
+            m for m in pool
+            if "flash" in m.lower() and "latest" not in m.lower() and "preview" not in m.lower()
+        ]
+        if stable_flash:
+            return stable_flash[-1]
+        flash = [m for m in pool if "flash" in m.lower()]
         if flash:
-            return flash[0]
+            return flash[-1]
     return pool[0]
 
 
@@ -806,7 +856,7 @@ async def test_key_probes(conn: sqlite3.Connection, user_id: str, cand: dict[str
         probes["models"] = f"ok ({len(models)})"
         chosen = _pick_chat_model(provider, models)
 
-        async with httpx.AsyncClient(timeout=25.0) as client:
+        async with httpx.AsyncClient(timeout=45.0) as client:
             if provider == "gemini":
                 base = f"https://generativelanguage.googleapis.com/v1beta/models/{chosen}"
                 # Plain reply
