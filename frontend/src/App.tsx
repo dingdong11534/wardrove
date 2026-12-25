@@ -138,17 +138,17 @@ function WardrobeAppInner({
   }, []);
 
   const notify = useCallback(
-    (text: string, opts?: { undoLabel?: string; onUndo?: () => void }) => {
+    (text: string, opts?: { undoLabel?: string; onUndo?: () => void; variant?: "info" | "error" }) => {
       const id = `${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
+      const inferredVariant =
+        opts?.variant ??
+        (/could not|failed|error|offline|invalid|rejected/i.test(text) ? "error" : "info");
       setToasts((prev) => [
         ...prev.slice(-2),
-        { id, text, undoLabel: opts?.undoLabel, onUndo: opts?.onUndo },
+        { id, text, variant: inferredVariant, undoLabel: opts?.undoLabel, onUndo: opts?.onUndo },
       ]);
-      window.setTimeout(() => {
-        dismissToast(id);
-      }, opts?.onUndo ? 6500 : 4200);
     },
-    [dismissToast]
+    []
   );
 
   const loadWardrobe = useCallback(async () => {

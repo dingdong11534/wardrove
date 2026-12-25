@@ -176,7 +176,6 @@ export const DialNav: React.FC<DialNavProps> = ({
     NAV_ITEMS.findIndex((x) => x.id === highlightId)
   );
   const currentEntry = NAV_ITEMS[activeIdx];
-  const CurrentIcon = currentEntry.Icon;
 
   const clearTimers = useCallback(() => {
     if (openTimerRef.current !== null) {
@@ -386,7 +385,7 @@ export const DialNav: React.FC<DialNavProps> = ({
       startY: e.clientY,
       type: e.pointerType,
       moved: false,
-      wasOpen: dialState === "opening" || dialState === "open",
+      wasOpen: dialState === "open",
     };
   };
 
@@ -437,9 +436,11 @@ export const DialNav: React.FC<DialNavProps> = ({
   const side: DialSide = embedded ? "left" : dialPos.side;
   const sideIsLeft = side === "left";
   const compactPhone = vw < 768;
-  const arcRadius = compactPhone ? 132 : 168;
-  const discW = compactPhone ? 196 : 228;
-  const discH = compactPhone ? 324 : 380;
+  // Auto-scale radius down on short screens so every arc item fits cleanly in the viewport
+  const baseRadius = compactPhone ? 140 : 220;
+  const arcRadius = Math.max(114, Math.min(baseRadius, Math.floor((vh - 150) / 2)));
+  const discW = compactPhone ? arcRadius + 46 : arcRadius + 64;
+  const discH = arcRadius * 2 + 88;
   const originPct = sideIsLeft ? "0% 50%" : "100% 50%";
 
   const spring = scaleSpring(BASE_SPRINGS.dial, scale);
@@ -658,14 +659,14 @@ export const DialNav: React.FC<DialNavProps> = ({
             )}
           </AnimatePresence>
 
-          {/* ALWAYS-GRABBABLE SWING-TAG GRIP (never remounted, never pointer-events: none!) */}
+          {/* ALWAYS-GRABBABLE HALF-CIRCLE "W" DIAL HANDLE (blends cleanly at edge; drags to either side at any height) */}
           <motion.button
             type="button"
-            className={`swing-tag swing-tag-${side} ${isExpanded ? "is-grip-compact" : ""} ${
+            className={`w-dial-handle swing-tag w-dial-${side} ${isExpanded ? "is-open-handle" : ""} ${
               dialState === "dragging" ? "is-dragging-tag" : ""
             }`}
             aria-expanded={isExpanded}
-            aria-label={`Navigation tag (${currentEntry.label}). Click or tap to open, drag to move`}
+            aria-label={`Navigation menu (${currentEntry.label}). Tap to open or drag to move`}
             style={{
               transformOrigin: sideIsLeft ? "left center" : "right center",
             }}
@@ -679,12 +680,17 @@ export const DialNav: React.FC<DialNavProps> = ({
               animate(dockX, dialPos.side === "right" ? vw : 0, scaleSpring(BASE_SPRINGS.dialSnap, scale));
             }}
           >
-            <span className="swing-tag-string" aria-hidden="true" />
-            <span className="swing-tag-body">
-              <span className="swing-tag-hole" aria-hidden="true" />
-              <CurrentIcon size={15} aria-hidden="true" />
-              {!isExpanded && <span className="swing-tag-text">{currentEntry.label}</span>}
-            </span>
+            <motion.span
+              className="w-dial-glyph"
+              aria-hidden="true"
+              initial={false}
+              animate={{
+                rotate: reduced ? 0 : isExpanded ? (sideIsLeft ? 180 : -180) : 0,
+              }}
+              transition={reduced ? { duration: 0.01 } : scaleSpring(BASE_SPRINGS.dial, scale)}
+            >
+              W
+            </motion.span>
           </motion.button>
         </div>
       )}

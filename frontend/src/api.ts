@@ -474,7 +474,15 @@ export const api = {
   acceptAiConsent: (provider: AiProviderId) =>
     request<{ provider: AiProviderId; accepted: boolean }>(`/api/ai/consents/${provider}`, { method: "POST" }),
   listAiKeys: () =>
-    request<{ master_key_configured: boolean; keys: AiKeyInfo[]; is_guest: boolean }>("/api/ai/keys"),
+    request<{
+      master_key_configured: boolean;
+      is_owner: boolean;
+      limits: Record<AiProviderId, number>;
+      keys: AiKeyInfo[];
+      env_keys: AiKeyInfo[];
+      active_key: { id: string; provider: AiProviderId; last4: string; source: "settings" | "env" } | null;
+      is_guest: boolean;
+    }>("/api/ai/keys"),
   addAiKey: (payload: { provider: AiProviderId; label?: string; api_key: string }) =>
     request<AiKeyInfo>("/api/ai/keys", {
       method: "POST",
@@ -490,10 +498,15 @@ export const api = {
   deleteAiKey: (id: string) =>
     request<{ deleted: boolean }>(`/api/ai/keys/${encodeURIComponent(id)}`, { method: "DELETE" }),
   testAiKey: (id: string) =>
-    request<{ ok: boolean; provider: AiProviderId; models?: string[]; error?: string; last4: string }>(
-      `/api/ai/keys/${encodeURIComponent(id)}/test`,
-      { method: "POST" }
-    ),
+    request<{
+      ok: boolean;
+      provider: AiProviderId;
+      model?: string;
+      models?: string[];
+      probes?: Record<string, string>;
+      error?: string;
+      last4: string;
+    }>(`/api/ai/keys/${encodeURIComponent(id)}/test`, { method: "POST" }),
 
   listMemory: () => request<{ items: MemoryItem[] }>("/api/memory"),
   patchMemory: (id: string, payload: { value: string; kind?: MemoryItem["kind"] }) =>

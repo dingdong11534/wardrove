@@ -333,6 +333,7 @@ CREATE TABLE IF NOT EXISTS chat_messages (
     outfit_cards_json TEXT NOT NULL DEFAULT '[]',
     detected_intent_json TEXT NOT NULL DEFAULT '{}',
     status TEXT NOT NULL DEFAULT 'complete',
+    request_id TEXT,
     created_at TEXT NOT NULL,
     FOREIGN KEY (thread_id) REFERENCES chat_threads(id) ON DELETE CASCADE,
     FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
@@ -347,11 +348,24 @@ CREATE TABLE IF NOT EXISTS chat_tool_actions (
     args_json TEXT NOT NULL DEFAULT '{}',
     status TEXT NOT NULL CHECK (status IN ('pending_confirm', 'confirmed', 'rejected', 'undone')),
     undo_payload_json TEXT NOT NULL DEFAULT '{}',
+    idempotency_key TEXT,
     created_at TEXT NOT NULL,
     FOREIGN KEY (message_id) REFERENCES chat_messages(id) ON DELETE CASCADE,
     FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
 );
 CREATE INDEX IF NOT EXISTS idx_chat_actions_user ON chat_tool_actions(user_id, status);
+
+CREATE TABLE IF NOT EXISTS owner_env_key_state (
+    slot_name TEXT PRIMARY KEY,
+    provider TEXT NOT NULL CHECK (provider IN ('gemini', 'groq', 'xai')),
+    status TEXT NOT NULL DEFAULT 'untested',
+    cooldown_until TEXT,
+    is_invalid INTEGER NOT NULL DEFAULT 0,
+    is_active INTEGER NOT NULL DEFAULT 0,
+    last_http_status INTEGER,
+    last_error TEXT DEFAULT '',
+    last_tested_at TEXT
+);
 
 CREATE TABLE IF NOT EXISTS learned_preferences (
     id TEXT PRIMARY KEY,
@@ -619,12 +633,45 @@ def _ensure_indexes(conn: sqlite3.Connection) -> None:
     )
 
 
+def _migrate_v2_to_v3(conn: sqlite3.Connection, now: str) -> None:
+    """Idempotent v3 migration: key rotation health, cooldowns, active marker & tool idempotency."""
+    if _table_exists(conn, "ai_api_keys"):
+        cols = _table_cols(conn, "ai_api_keys")
+        for col_name, col_def in (
+            ("slot_index", "INTEGER"),
+            ("cooldown_until", "TEXT"),
+            ("is_invalid", "INTEGER NOT NULL DEFAULT 0"),
+            ("is_active", "INTEGER NOT NULL DEFAULT 0"),
+            ("last_http_status", "INTEGER"),
+        ):
+            if col_name not in cols:
+                conn.execute(f"ALTER TABLE ai_api_keys ADD COLUMN {col_name} {col_def}")
+    if _table_exists(conn, "chat_messages"):
+        cols = _table_cols(conn, "chat_messages")
+        if "request_id" not in cols:
+            conn.execute("ALTER TABLE chat_messages ADD COLUMN request_id TEXT")
+    if _table_exists(conn, "chat_tool_actions"):
+        cols = _table_cols(conn, "chat_tool_actions")
+        if "idempotency_key" not in cols:
+            conn.execute("ALTER TABLE chat_tool_actions ADD COLUMN idempotency_key TEXT")
+        conn.execute(
+            """CREATE UNIQUE INDEX IF NOT EXISTS idx_chat_actions_idem
+               ON chat_tool_actions(user_id, idempotency_key)
+               WHERE idempotency_key IS NOT NULL"""
+        )
+    conn.execute(
+        "INSERT OR IGNORE INTO schema_migrations (version, applied_at) VALUES ('v3_key_rotation_idempotency', ?)",
+        (now,),
+    )
+
+
 def init_db(db_path: Path | None = None) -> None:
-    """Create schema, run idempotent v1->v2 migration, create indexes, and backfill legacy media_assets."""
+    """Create schema, run idempotent v1->v2->v3 migrations, create indexes, and backfill legacy media_assets."""
     now = utc_now_iso()
     with db_session(db_path) as conn:
         _migrate_v1_to_v2(conn, now)
         conn.executescript(SCHEMA_V2_SQL)
+        _migrate_v2_to_v3(conn, now)
         _ensure_indexes(conn)
         # Backfill legacy media ownership if legacy-owner exists
         legacy_row = conn.execute(

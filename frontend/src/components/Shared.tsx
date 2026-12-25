@@ -1,5 +1,7 @@
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import { AnimatePresence, motion } from "motion/react";
+import { X } from "lucide-react";
+import { useMotionLevel } from "../context/MotionContext";
 import {
   BASE_DURATIONS,
   ENTER_EASE,
@@ -14,66 +16,128 @@ export { ENTER_EASE, MOVE_EASE };
 export interface ToastMessage {
   id: string;
   text: string;
+  variant?: "info" | "error";
   undoLabel?: string;
   onUndo?: () => void;
 }
 
+const ToastCard: React.FC<{
+  toast: ToastMessage;
+  depth: number;
+  index: number;
+  onDismiss: (id: string) => void;
+}> = ({ toast, depth, index, onDismiss }) => {
+  const scale = useMotionScale();
+  const { tier } = useMotionLevel();
+  const [paused, setPaused] = useState(false);
+  const timerRef = useRef<number | null>(null);
+  const isError = toast.variant === "error";
+  const autoMs = toast.onUndo ? 6500 : 4000;
+
+  useEffect(() => {
+    if (isError || paused || depth !== 0) return;
+    timerRef.current = window.setTimeout(() => {
+      onDismiss(toast.id);
+    }, autoMs);
+    return () => {
+      if (timerRef.current !== null) window.clearTimeout(timerRef.current);
+    };
+  }, [isError, paused, depth, autoMs, toast.id, onDismiss]);
+
+  const isOff = tier === "off";
+
+  return (
+    <motion.div
+      layout={!isOff}
+      initial={isOff ? { opacity: 1 } : { opacity: 0, y: 24, scale: 0.96 }}
+      animate={{
+        opacity: Math.max(0.55, 1 - depth * 0.2),
+        y: -depth * 10,
+        scale: 1 - depth * 0.055,
+      }}
+      exit={isOff ? { opacity: 0 } : { opacity: 0, x: 110, scale: 0.92 }}
+      transition={
+        isOff
+          ? { duration: 0 }
+          : { duration: scaleDuration(BASE_DURATIONS.toast, scale), ease: ENTER_EASE }
+      }
+      drag={depth === 0 ? "x" : false}
+      dragConstraints={{ left: 0, right: 0 }}
+      dragElastic={0.45}
+      onDragStart={() => setPaused(true)}
+      onDragEnd={(_e, info) => {
+        setPaused(false);
+        if (Math.abs(info.offset.x) > 72 || Math.abs(info.velocity.x) > 360) {
+          onDismiss(toast.id);
+        }
+      }}
+      onPointerEnter={() => setPaused(true)}
+      onPointerLeave={() => setPaused(false)}
+      onTouchStart={() => setPaused(true)}
+      onTouchEnd={() => setPaused(false)}
+      style={{
+        zIndex: 10 + index,
+        position: depth === 0 ? "relative" : "absolute",
+        bottom: 0,
+        transformOrigin: "bottom center",
+        pointerEvents: depth === 0 ? "auto" : "none",
+      }}
+      className={`toast-item ${isError ? "toast-error" : ""}`}
+      role={isError ? "alert" : "status"}
+    >
+      <span>{toast.text}</span>
+      <div className="row-8" style={{ flexWrap: "nowrap", gap: 6 }}>
+        {toast.onUndo && (
+          <button
+            type="button"
+            className="toast-undo-btn"
+            onClick={() => {
+              toast.onUndo?.();
+              onDismiss(toast.id);
+            }}
+          >
+            {toast.undoLabel || "Undo"}
+          </button>
+        )}
+        <button
+          type="button"
+          className="toast-dismiss-btn"
+          aria-label="Dismiss notification"
+          onClick={() => onDismiss(toast.id)}
+        >
+          <X size={14} aria-hidden="true" />
+        </button>
+      </div>
+    </motion.div>
+  );
+};
+
 /**
- * Stacked toast deck: newest toast slides up 24px, older toasts shrink and peek behind.
- * Max 3 visible.
+ * Stacked toast deck: max 3 visible, newest in front, older peeking behind & smaller.
+ * - Oldest exits cleanly when a new toast pushes past 3.
+ * - Auto-closes after ~4s (6.5s with Undo); errors stay until dismissed.
+ * - Pauses countdown on hover/touch; swipe left/right to dismiss.
+ * - Obeys MotionContext slider (tier === "off" disables movement).
  */
 export const ToastStack: React.FC<{
   toasts: ToastMessage[];
   onDismiss: (id: string) => void;
 }> = ({ toasts, onDismiss }) => {
-  const scale = useMotionScale();
   const visible = toasts.slice(-3);
   const count = visible.length;
 
   return (
-    <div className="toast-stack" role="status" aria-live="polite">
+    <div className="toast-stack" aria-live="polite">
       <AnimatePresence initial={false}>
-        {visible.map((t, idx) => {
-          const depth = count - 1 - idx; // 0 = newest (front), 1 = behind, 2 = furthest back
-          return (
-            <motion.div
-              key={t.id}
-              initial={{ opacity: 0, y: 24, scale: 0.96 }}
-              animate={{
-                opacity: Math.max(0.55, 1 - depth * 0.2),
-                y: -depth * 10,
-                scale: 1 - depth * 0.055,
-              }}
-              exit={{ opacity: 0, y: 24, scale: 0.94 }}
-              transition={{
-                duration: scaleDuration(BASE_DURATIONS.toast, scale),
-                ease: ENTER_EASE,
-              }}
-              style={{
-                zIndex: 10 + idx,
-                position: depth === 0 ? "relative" : "absolute",
-                bottom: 0,
-                transformOrigin: "bottom center",
-                pointerEvents: depth === 0 ? "auto" : "none",
-              }}
-              className="toast-item"
-            >
-              <span>{t.text}</span>
-              {t.onUndo && (
-                <button
-                  type="button"
-                  className="toast-undo-btn"
-                  onClick={() => {
-                    t.onUndo?.();
-                    onDismiss(t.id);
-                  }}
-                >
-                  {t.undoLabel || "Undo"}
-                </button>
-              )}
-            </motion.div>
-          );
-        })}
+        {visible.map((t, idx) => (
+          <ToastCard
+            key={t.id}
+            toast={t}
+            depth={count - 1 - idx}
+            index={idx}
+            onDismiss={onDismiss}
+          />
+        ))}
       </AnimatePresence>
     </div>
   );

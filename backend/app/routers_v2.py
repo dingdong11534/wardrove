@@ -5,6 +5,7 @@ Memory ('What the stylist knows about me'), and Attachment pipeline.
 
 from __future__ import annotations
 
+import base64
 import json
 import sqlite3
 import uuid
@@ -19,6 +20,7 @@ from .config import (
     GUEST_TTL_HOURS,
     MEDIA_BACKEND,
     MEDIA_DIRS_BY_FOLDER,
+    PROVIDER_KEY_LIMITS,
     STORAGE_BACKEND,
 )
 from .database import db_session, utc_now_iso
@@ -28,6 +30,8 @@ from .services.ai_stylist_service import (
     confirm_tool_action,
     detect_intent_and_mood,
     execute_tool,
+    is_owner_account,
+    list_owner_env_key_statuses,
     test_user_key,
     undo_tool_action,
 )
@@ -298,7 +302,13 @@ def auth_login(payload: LoginIn, request: Request, response: Response) -> dict[s
 @router.post("/api/auth/logout")
 def auth_logout(request: Request, response: Response) -> dict[str, bool]:
     with db_session() as conn:
-        revoke_session(conn, request)
+        sess = get_current_session(conn, request)
+        if sess and sess.get("is_guest"):
+            # Reboot guest cleanly on every session end so stale copies never accumulate
+            delete_user_and_media(conn, sess["user_id"])
+        else:
+            revoke_session(conn, request)
+        purge_expired_guests(conn)
     clear_session_cookies(response)
     return {"logged_out": True}
 
@@ -689,13 +699,37 @@ def list_ai_keys(request: Request) -> dict[str, Any]:
     with db_session() as conn:
         sess = require_auth(conn, request)
         rows = conn.execute(
-            """SELECT id, provider, label, last4, priority_order, status, last_error, last_tested_at, created_at
+            """SELECT id, provider, label, last4, priority_order, slot_index, status,
+                      is_invalid, is_active, cooldown_until, last_http_status,
+                      last_error, last_tested_at, created_at
                FROM ai_api_keys WHERE user_id = ? ORDER BY priority_order ASC, created_at ASC""",
             (sess["user_id"],),
         ).fetchall()
+        user_keys = [
+            {
+                **dict(r),
+                "source": "settings",
+                "is_invalid": bool(r["is_invalid"]),
+                "is_active": bool(r["is_active"]),
+            }
+            for r in rows
+        ]
+        env_keys = list_owner_env_key_statuses(conn, sess["user_id"])
+        active_key = next(
+            (k for k in [*user_keys, *env_keys] if k.get("is_active")),
+            None,
+        )
         return {
             "master_key_configured": is_master_key_configured(),
-            "keys": [dict(r) for r in rows],
+            "is_owner": is_owner_account(conn, sess["user_id"]),
+            "limits": PROVIDER_KEY_LIMITS,
+            "keys": user_keys,
+            "env_keys": env_keys,
+            "active_key": (
+                {"id": active_key["id"], "provider": active_key["provider"], "last4": active_key["last4"], "source": active_key["source"]}
+                if active_key
+                else None
+            ),
             "is_guest": bool(sess["is_guest"]),
         }
 
@@ -706,11 +740,19 @@ def add_ai_key(payload: ApiKeyIn, request: Request) -> dict[str, Any]:
         sess = require_auth(conn, request, verify_csrf=True)
         if sess["is_guest"]:
             raise HTTPException(status_code=403, detail="Guest accounts cannot save API keys. Create a free account first.")
-        cnt = conn.execute(
+        limit = PROVIDER_KEY_LIMITS.get(payload.provider, 1)
+        prov_cnt = conn.execute(
+            "SELECT COUNT(*) AS cnt FROM ai_api_keys WHERE user_id = ? AND provider = ?",
+            (sess["user_id"], payload.provider),
+        ).fetchone()["cnt"]
+        if prov_cnt >= limit:
+            raise HTTPException(
+                status_code=400,
+                detail=f"Maximum of {limit} {payload.provider} key(s) per account reached.",
+            )
+        total_cnt = conn.execute(
             "SELECT COUNT(*) AS cnt FROM ai_api_keys WHERE user_id = ?", (sess["user_id"],)
         ).fetchone()["cnt"]
-        if cnt >= 5:
-            raise HTTPException(status_code=400, detail="Maximum of 5 API keys per account reached.")
         try:
             ct, nonce, last4 = encrypt_api_key(
                 payload.api_key, user_id=sess["user_id"], provider=payload.provider
@@ -723,17 +765,21 @@ def add_ai_key(payload: ApiKeyIn, request: Request) -> dict[str, Any]:
         now = utc_now_iso()
         conn.execute(
             """INSERT INTO ai_api_keys
-               (id, user_id, provider, label, ciphertext_b64, nonce_b64, last4, priority_order, status, created_at)
-               VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'untested', ?)""",
-            (kid, sess["user_id"], payload.provider, payload.label.strip(), ct, nonce, last4, cnt + 1, now),
+               (id, user_id, provider, label, ciphertext_b64, nonce_b64, last4, priority_order, slot_index, status, created_at)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'untested', ?)""",
+            (kid, sess["user_id"], payload.provider, payload.label.strip(), ct, nonce, last4, total_cnt + 1, prov_cnt + 1, now),
         )
         return {
             "id": kid,
             "provider": payload.provider,
             "label": payload.label.strip(),
             "last4": last4,
-            "priority_order": cnt + 1,
+            "priority_order": total_cnt + 1,
+            "slot_index": prov_cnt + 1,
+            "source": "settings",
             "status": "untested",
+            "is_invalid": False,
+            "is_active": False,
         }
 
 
@@ -765,7 +811,10 @@ def delete_ai_key(key_id: str, request: Request) -> dict[str, bool]:
 async def test_ai_key(key_id: str, request: Request) -> dict[str, Any]:
     with db_session() as conn:
         sess = require_auth(conn, request, verify_csrf=True)
-        return await test_user_key(conn, sess["user_id"], key_id)
+        try:
+            return await test_user_key(conn, sess["user_id"], key_id)
+        except ValueError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
 
 
 # Memory: "What the stylist knows about me"
@@ -963,15 +1012,32 @@ async def post_chat_message(thread_id: str, payload: ChatMessageIn, request: Req
         if not trow:
             raise HTTPException(status_code=404, detail="Chat thread not found.")
 
+        req_id = uuid.uuid4().hex
         now = utc_now_iso()
         user_mid = f"m_{uuid.uuid4().hex[:12]}"
         asst_mid = f"m_{uuid.uuid4().hex[:12]}"
         intent = detect_intent_and_mood(payload.content)
         conn.execute(
-            """INSERT INTO chat_messages (id, thread_id, user_id, role, content, attachments_json, detected_intent_json, status, created_at)
-               VALUES (?, ?, ?, 'user', ?, ?, ?, 'complete', ?)""",
-            (user_mid, thread_id, uid, payload.content, json.dumps(payload.attachment_asset_ids), json.dumps(intent), now),
+            """INSERT INTO chat_messages (id, thread_id, user_id, role, content, attachments_json, detected_intent_json, status, request_id, created_at)
+               VALUES (?, ?, ?, 'user', ?, ?, ?, 'complete', ?, ?)""",
+            (user_mid, thread_id, uid, payload.content, json.dumps(payload.attachment_asset_ids), json.dumps(intent), req_id, now),
         )
+
+        images_b64: list[tuple[str, str]] = []
+        if payload.allow_photo_send and payload.attachment_asset_ids:
+            for aid in payload.attachment_asset_ids[:3]:
+                arow = conn.execute(
+                    "SELECT storage_key, mime_type FROM media_assets WHERE id = ? AND user_id = ? AND kind = 'chat'",
+                    (aid, uid),
+                ).fetchone()
+                if arow and "/" in arow["storage_key"]:
+                    folder, fname = arow["storage_key"].split("/", 1)
+                    base = MEDIA_DIRS_BY_FOLDER.get(folder)
+                    if base:
+                        fpath = (base / fname).resolve()
+                        if fpath.parent == base.resolve() and fpath.is_file():
+                            images_b64.append((arow["mime_type"] or "image/webp", base64.b64encode(fpath.read_bytes()).decode("ascii")))
+
         res = await call_stylist_with_failover(
             conn,
             uid,
@@ -979,10 +1045,12 @@ async def post_chat_message(thread_id: str, payload: ChatMessageIn, request: Req
             payload.content,
             preferred_model=payload.preferred_model,
             context_weather=payload.context_weather,
+            images=images_b64 or None,
+            request_id=req_id,
         )
         conn.execute(
-            """INSERT INTO chat_messages (id, thread_id, user_id, role, content, outfit_cards_json, detected_intent_json, status, created_at)
-               VALUES (?, ?, ?, 'assistant', ?, ?, ?, 'complete', ?)""",
+            """INSERT INTO chat_messages (id, thread_id, user_id, role, content, outfit_cards_json, detected_intent_json, status, request_id, created_at)
+               VALUES (?, ?, ?, 'assistant', ?, ?, ?, 'complete', ?, ?)""",
             (
                 asst_mid,
                 thread_id,
@@ -990,27 +1058,28 @@ async def post_chat_message(thread_id: str, payload: ChatMessageIn, request: Req
                 res["reply"],
                 json.dumps(res["outfits"][:3]),
                 json.dumps(res["intent"]),
+                req_id,
                 utc_now_iso(),
             ),
         )
         conn.execute("UPDATE chat_threads SET updated_at = ? WHERE id = ?", (utc_now_iso(), thread_id))
-        return {"message_id": asst_mid, **res}
+        return {"message_id": asst_mid, "request_id": req_id, **res}
 
 
 @router.post("/api/chat/threads/{thread_id}/stream")
 async def stream_chat_message(thread_id: str, payload: ChatMessageIn, request: Request) -> StreamingResponse:
-    """Server-Sent Events streaming reply (chunked tokens + outfit cards + notices)."""
+    """Server-Sent Events streaming reply (tokens + outfit cards + confirm tool actions + notices)."""
     res = await post_chat_message(thread_id, payload, request)
 
     async def event_gen() -> AsyncIterator[str]:
-        yield f"data: {json.dumps({'type': 'meta', 'intent': res['intent'], 'provider_used': res['provider_used'], 'model_used': res['model_used'], 'notices': res['notices']})}\n\n"
+        yield f"data: {json.dumps({'type': 'meta', 'intent': res['intent'], 'provider_used': res['provider_used'], 'model_used': res['model_used'], 'key_label': res.get('key_label', ''), 'notices': res['notices'], 'retry_after': res.get('retry_after')})}\n\n"
         words = (res["reply"] or "").split(" ")
         for i in range(0, len(words), 3):
             if await request.is_disconnected():
                 return
             chunk = " ".join(words[i : i + 3]) + (" " if i + 3 < len(words) else "")
             yield f"data: {json.dumps({'type': 'delta', 'text': chunk})}\n\n"
-        yield f"data: {json.dumps({'type': 'outfits', 'outfits': res['outfits'][:3], 'message_id': res['message_id']})}\n\n"
+        yield f"data: {json.dumps({'type': 'outfits', 'outfits': res['outfits'][:3], 'tool_actions': res.get('tool_actions', []), 'message_id': res['message_id']})}\n\n"
         yield f"data: {json.dumps({'type': 'done'})}\n\n"
 
     return StreamingResponse(event_gen(), media_type="text/event-stream")

@@ -16,19 +16,25 @@ const PROVIDER_LABELS: Record<AiProviderId, string> = {
 
 export const ApiKeysPanel: React.FC<Props> = ({ isGuest, notify }) => {
   const [keys, setKeys] = useState<AiKeyInfo[]>([]);
+  const [envKeys, setEnvKeys] = useState<AiKeyInfo[]>([]);
+  const [activeKey, setActiveKey] = useState<{ id: string; provider: AiProviderId; last4: string; source: string } | null>(null);
+  const [isOwner, setIsOwner] = useState(false);
   const [masterConfigured, setMasterConfigured] = useState(true);
   const [provider, setProvider] = useState<AiProviderId>("gemini");
   const [label, setLabel] = useState("");
   const [apiKey, setApiKey] = useState("");
   const [saving, setSaving] = useState(false);
-  const [testModels, setTestModels] = useState<Record<string, string[]>>({});
+  const [probeResults, setProbeResults] = useState<Record<string, Record<string, string>>>({});
   const [testingId, setTestingId] = useState<string | null>(null);
   const [error, setError] = useState("");
 
   const load = useCallback(async () => {
     try {
       const res = await api.listAiKeys();
-      setKeys(res.keys);
+      setKeys(res.keys || []);
+      setEnvKeys(res.env_keys || []);
+      setActiveKey(res.active_key || null);
+      setIsOwner(Boolean(res.is_owner));
       setMasterConfigured(res.master_key_configured);
     } catch (err) {
       setError(err instanceof Error ? err.message : "Could not load API keys.");
@@ -61,9 +67,11 @@ export const ApiKeysPanel: React.FC<Props> = ({ isGuest, notify }) => {
     setTestingId(id);
     try {
       const res = await api.testAiKey(id);
+      if (res.probes) {
+        setProbeResults((prev) => ({ ...prev, [id]: res.probes! }));
+      }
       if (res.ok) {
-        setTestModels((prev) => ({ ...prev, [id]: res.models || [] }));
-        notify(`Key ••${res.last4} connected (${res.models?.length || 0} live models)`);
+        notify(`Key ••${res.last4} passed live checks (${res.model || res.provider})`);
       } else {
         notify(`Key ••${res.last4} failed: ${res.error || "check key"}`);
       }
@@ -102,39 +110,58 @@ export const ApiKeysPanel: React.FC<Props> = ({ isGuest, notify }) => {
     return (
       <div className="stack-8">
         <p className="text-body text-muted">
-          Guest accounts cannot save AI provider keys. Upgrade your account above to connect Google Gemini, Groq, or xAI Grok. The deterministic outfit engine works without any key.
+          Guest accounts cannot save or use owner AI provider keys. Upgrade your account above to connect Google Gemini, Groq, or xAI Grok. The deterministic outfit engine works without any key.
         </p>
       </div>
     );
   }
 
+  const renderStatus = (k: AiKeyInfo) => {
+    const parts = [`••${k.last4}`, k.source === "env" ? "env slot" : `priority ${k.priority_order || 1}`, k.is_active ? "ACTIVE" : k.status];
+    if (k.cooldown_until && new Date(k.cooldown_until).getTime() > Date.now()) {
+      const secs = Math.max(1, Math.round((new Date(k.cooldown_until).getTime() - Date.now()) / 1000));
+      parts.push(`cooling ${secs}s`);
+    }
+    if (k.is_invalid) parts.push("skipped until re-tested");
+    if (k.last_error) parts.push(k.last_error);
+    return parts.join(" | ");
+  };
+
   return (
     <div className="stack-16">
       <p className="text-body text-muted">
-        Add up to 5 write-only API keys. Keys are encrypted server-side with AES-256-GCM; the browser only ever sees the last 4 characters. On error or rate limit, the stylist notifies you and tries the next key.
+        Up to 3 Google Gemini, 3 xAI Grok, and 1 Groq key per account (write-only AES-256-GCM). Settings keys are tried first, then owner environment slots (`Gemini 1→2→3 → Grok 1→2→3 → Groq`). Full keys are never displayed.
+      </p>
+
+      <p className="text-small">
+        Active key:{" "}
+        <strong>
+          {activeKey
+            ? `${PROVIDER_LABELS[activeKey.provider]} ••${activeKey.last4} (${activeKey.source})`
+            : "None — using deterministic local engine"}
+        </strong>
       </p>
 
       {!masterConfigured && (
         <p className="text-small text-accent" role="alert">
-          Server environment variable <code>API_KEY_MASTER_SECRET</code> is not configured. Saving new keys is refused until the host sets it.
+          Server environment variable <code>API_KEY_MASTER_SECRET</code> is not set. Saving new Settings keys is refused until configured.
         </p>
       )}
 
+      {/* Settings keys */}
       <div className="stack-8">
+        <h3 className="h-sub">Saved in Settings ({keys.length} / 7)</h3>
         {keys.length === 0 ? (
-          <p className="text-small text-muted">No keys saved yet. Stylist chat uses the local deterministic engine.</p>
+          <p className="text-small text-muted">No Settings keys added yet.</p>
         ) : (
           keys.map((k, idx) => (
-            <div key={k.id} className="diary-card glass-surface">
+            <div key={k.id} className="diary-card glass-surface stack-8">
               <div className="row-between">
                 <div className="stack-4">
                   <span style={{ fontWeight: 500 }}>
                     {PROVIDER_LABELS[k.provider]} {k.label ? `— ${k.label}` : ""}
                   </span>
-                  <span className="text-small text-muted mono-id">
-                    ••{k.last4} | priority {idx + 1} | status: {k.status}
-                    {k.last_error ? ` (${k.last_error})` : ""}
-                  </span>
+                  <span className="text-small text-muted mono-id">{renderStatus(k)}</span>
                 </div>
                 <div className="row-8">
                   <button type="button" className="btn btn-icon" aria-label="Move key up" disabled={idx === 0} onClick={() => void handleMove(idx, -1)}>
@@ -151,10 +178,9 @@ export const ApiKeysPanel: React.FC<Props> = ({ isGuest, notify }) => {
                   </button>
                 </div>
               </div>
-              {testModels[k.id] && testModels[k.id].length > 0 && (
-                <p className="text-small text-muted" style={{ marginTop: 6 }}>
-                  Live models: {testModels[k.id].slice(0, 6).join(", ")}
-                  {testModels[k.id].length > 6 ? ` (+${testModels[k.id].length - 6} more)` : ""}
+              {probeResults[k.id] && (
+                <p className="text-small text-muted mono-id">
+                  {Object.entries(probeResults[k.id]).map(([p, v]) => `${p}: ${v}`).join(" | ")}
                 </p>
               )}
             </div>
@@ -162,15 +188,48 @@ export const ApiKeysPanel: React.FC<Props> = ({ isGuest, notify }) => {
         )}
       </div>
 
-      {keys.length < 5 && (
+      {/* Owner environment key slots (non-secret status only; never shown to guests or other users) */}
+      {isOwner && (
+        <div className="stack-8">
+          <h3 className="h-sub">Owner environment slots</h3>
+          {envKeys.length === 0 ? (
+            <p className="text-small text-muted">
+              No non-empty owner keys found in backend environment (`OWNER_GEMINI_API_KEY_1..3`, `OWNER_XAI_API_KEY_1..3`, `OWNER_GROQ_API_KEY`).
+            </p>
+          ) : (
+            envKeys.map((k) => (
+              <div key={k.id} className="diary-card glass-surface stack-8">
+                <div className="row-between">
+                  <div className="stack-4">
+                    <span style={{ fontWeight: 500 }}>
+                      {k.slot_name} ({PROVIDER_LABELS[k.provider]})
+                    </span>
+                    <span className="text-small text-muted mono-id">{renderStatus(k)}</span>
+                  </div>
+                  <button type="button" className="btn" disabled={testingId === k.id} onClick={() => void handleTest(k.id)}>
+                    {testingId === k.id ? "Testing..." : "Test"}
+                  </button>
+                </div>
+                {probeResults[k.id] && (
+                  <p className="text-small text-muted mono-id">
+                    {Object.entries(probeResults[k.id]).map(([p, v]) => `${p}: ${v}`).join(" | ")}
+                  </p>
+                )}
+              </div>
+            ))
+          )}
+        </div>
+      )}
+
+      {keys.length < 7 && (
         <form className="stack-12" onSubmit={(e) => void handleAdd(e)}>
           <div className="two-col">
             <label className="field">
-              <span className="field-label">Provider</span>
+              <span className="field-label">Provider (3 Gemini / 3 Grok / 1 Groq)</span>
               <select className="select" value={provider} onChange={(e) => setProvider(e.target.value as AiProviderId)}>
                 <option value="gemini">Google Gemini</option>
-                <option value="groq">Groq (cloud inference)</option>
-                <option value="xai">xAI Grok</option>
+                <option value="xai">xAI Grok (separate from Groq)</option>
+                <option value="groq">Groq (separate from xAI Grok)</option>
               </select>
             </label>
             <label className="field">

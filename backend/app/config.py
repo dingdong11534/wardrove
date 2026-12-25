@@ -8,7 +8,31 @@ from pathlib import Path
 BASE_DIR = Path(__file__).resolve().parent.parent  # .../backend
 APP_DIR = Path(__file__).resolve().parent
 
+
+def _load_dotenv_file(path: Path) -> None:
+    """Minimal stdlib loader for `backend/.env` (never overrides real env vars, never logs values)."""
+    if not path.is_file():
+        return
+    try:
+        for raw_line in path.read_text(encoding="utf-8").splitlines():
+            line = raw_line.strip()
+            if not line or line.startswith("#") or "=" not in line:
+                continue
+            key, val = line.split("=", 1)
+            key = key.strip()
+            val = val.strip()
+            if (val.startswith('"') and val.endswith('"')) or (val.startswith("'") and val.endswith("'")):
+                val = val[1:-1]
+            if key and key not in os.environ:
+                os.environ[key] = val
+    except OSError:
+        pass
+
+
+_load_dotenv_file(BASE_DIR / ".env")
+
 IS_VERCEL = bool(os.environ.get("VERCEL"))
+IS_PROD = IS_VERCEL or os.environ.get("WARDROBE_ENV", "").lower() == "production"
 _DEFAULT_DATA_DIR = Path("/tmp/wardrobe_data") if IS_VERCEL else (BASE_DIR / "data")
 DATA_DIR = Path(os.environ.get("WARDROBE_DATA_DIR", _DEFAULT_DATA_DIR)).resolve()
 DB_PATH = DATA_DIR / "wardrobe.db"
@@ -65,12 +89,42 @@ CSRF_COOKIE_NAME = "wardrove_csrf"
 SESSION_TTL_DAYS = int(os.environ.get("WARDROBE_SESSION_TTL_DAYS", "30"))
 GUEST_TTL_HOURS = int(os.environ.get("WARDROBE_GUEST_TTL_HOURS", "48"))
 COOKIE_SECURE = os.environ.get(
-    "WARDROBE_COOKIE_SECURE", "true" if IS_VERCEL else "false"
+    "WARDROBE_COOKIE_SECURE", "true" if IS_PROD else "false"
 ).lower() in ("1", "true", "yes")
 
 # Master secret for AES-256-GCM encryption of per-account AI API keys.
 # Refuses to save keys if missing!
 API_KEY_MASTER_SECRET = os.environ.get("API_KEY_MASTER_SECRET", "").strip()
+
+# Owner account email (matched case-insensitively) that alone may use backend env key slots.
+OWNER_USERNAME = os.environ.get("OWNER_USERNAME", "").strip().lower()
+
+# Provider key caps per user Settings account
+PROVIDER_KEY_LIMITS: dict[str, int] = {"gemini": 3, "xai": 3, "groq": 1}
+
+# Ordered owner env slots (empty slots skipped automatically). NEVER logged or sent to browser.
+OWNER_ENV_KEY_DEFS: list[tuple[str, str]] = [
+    ("OWNER_GEMINI_API_KEY_1", "gemini"),
+    ("OWNER_GEMINI_API_KEY_2", "gemini"),
+    ("OWNER_GEMINI_API_KEY_3", "gemini"),
+    ("OWNER_XAI_API_KEY_1", "xai"),
+    ("OWNER_XAI_API_KEY_2", "xai"),
+    ("OWNER_XAI_API_KEY_3", "xai"),
+    ("OWNER_GROQ_API_KEY", "groq"),
+]
+
+
+def get_owner_env_keys() -> list[dict[str, str]]:
+    """Return configured non-empty owner env key entries in exact rotation order."""
+    out: list[dict[str, str]] = []
+    for slot_name, provider in OWNER_ENV_KEY_DEFS:
+        val = os.environ.get(slot_name, "").strip()
+        if val:
+            out.append({"slot_name": slot_name, "provider": provider, "value": val, "last4": val[-4:]})
+    return out
+
+
+DEFAULT_RATE_LIMIT_COOLDOWN_SECONDS = int(os.environ.get("WARDROBE_KEY_COOLDOWN_SECONDS", "60"))
 
 # Auth mode: require authentication for user-facing endpoints (can be bypassed only inside legacy unit fixtures via helper).
 LOGIN_MAX_ATTEMPTS = int(os.environ.get("WARDROBE_LOGIN_MAX_ATTEMPTS", "10"))

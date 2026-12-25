@@ -391,13 +391,20 @@ export type AiProviderId = "gemini" | "groq" | "xai";
 export interface AiKeyInfo {
   id: string;
   provider: AiProviderId;
-  label: string;
+  label?: string;
+  slot_name?: string;
+  slot_index?: number;
+  source?: "settings" | "env";
   last4: string;
-  priority_order: number;
+  priority_order?: number;
   status: string;
+  is_invalid?: boolean;
+  is_active?: boolean;
+  cooldown_until?: string | null;
+  last_http_status?: number | null;
   last_error: string;
   last_tested_at: string | null;
-  created_at: string;
+  created_at?: string;
 }
 
 export interface AiDisclosure {

@@ -350,17 +350,13 @@
   transform-origin: 50% 50%;
 }
 
+/* Infinite canvas-drift removed during Phase 1 profiling — idle layer stays composited & static until user changes theme/palette */
 .layered-canvas.is-breathing .layered-canvas-svg {
-  animation: canvas-drift 20s ease-in-out infinite alternate;
+  animation: none;
 }
 
 .layered-canvas.is-paused .layered-canvas-svg {
   animation: none;
-}
-
-@keyframes canvas-drift {
-  from { transform: scale(1) translate3d(0, 0, 0); }
-  to { transform: scale(1.035) translate3d(-10px, 8px, 0); }
 }
 
 /* Near-solid readable backing where headings/text cross edge shapes */
@@ -406,11 +402,86 @@
 .dial-hover-zone.zone-left { left: 0; }
 .dial-hover-zone.zone-right { right: 0; }
 
+/* Flat edge half-circle "W" dial handle (replaces swing tag) */
+.w-dial-handle {
+  position: absolute;
+  top: 0;
+  margin-top: -52px;
+  width: 52px;
+  height: 104px;
+  padding: 0;
+  border: 1px solid color-mix(in srgb, var(--control) 48%, transparent);
+  background: color-mix(in srgb, var(--surface) 70%, transparent);
+  color: var(--ink);
+  box-shadow: var(--shadow-float);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  touch-action: none;
+  cursor: grab;
+  z-index: 62;
+  opacity: 0.84;
+  transition: opacity 160ms var(--ease-enter), background-color 160ms var(--ease-enter);
+}
+
+.w-dial-handle:active,
+.w-dial-handle.is-dragging-tag {
+  cursor: grabbing;
+  opacity: 1;
+}
+
+.w-dial-handle.w-dial-left {
+  left: 0;
+  border-left: none;
+  border-radius: 0 9999px 9999px 0;
+  padding-right: 6px;
+}
+
+.w-dial-handle.w-dial-right {
+  right: 0;
+  border-right: none;
+  border-radius: 9999px 0 0 9999px;
+  padding-left: 6px;
+}
+
+.w-dial-handle.is-open-handle {
+  opacity: 0.96;
+  background: var(--surface);
+}
+
+.w-dial-glyph {
+  display: inline-block;
+  font-size: 22px;
+  font-weight: 700;
+  letter-spacing: -0.04em;
+  line-height: 1;
+  user-select: none;
+}
+
+@media (min-width: 768px) {
+  .w-dial-handle {
+    margin-top: -68px;
+    width: 68px;
+    height: 136px;
+  }
+  .w-dial-glyph {
+    font-size: 28px;
+  }
+}
+
 .dial-hover-zone.zone-closed {
-  width: 128px;
-  height: 56px;
-  top: -28px;
+  width: 68px;
+  height: 136px;
+  top: -68px;
   pointer-events: auto;
+}
+
+@media (max-width: 767px) {
+  .dial-hover-zone.zone-closed {
+    width: 56px;
+    height: 108px;
+    top: -54px;
+  }
 }
 
 .dial-hover-zone.zone-open {
@@ -2526,4 +2597,129 @@
   align-items: center;
   justify-content: center;
   padding: var(--s-16);
+}
+
+/* =========================================================================
+   v3 Polish: W half-circle dial override, Toast stack errors/swipe,
+   360px phone layout & full-screen mobile chat above keyboard
+   ========================================================================= */
+.w-dial-handle.swing-tag {
+  position: absolute;
+  display: flex;
+  flex-direction: row;
+  align-items: center;
+  justify-content: center;
+  background: color-mix(in srgb, var(--surface) 68%, transparent);
+  color: var(--ink);
+  border: 1px solid color-mix(in srgb, var(--control) 45%, transparent);
+  box-shadow: var(--shadow-float);
+  touch-action: none;
+}
+
+.w-dial-handle.swing-tag.w-dial-left {
+  left: 0;
+  right: auto;
+  border-left: none;
+  border-radius: 0 9999px 9999px 0;
+}
+
+.w-dial-handle.swing-tag.w-dial-right {
+  right: 0;
+  left: auto;
+  border-right: none;
+  border-radius: 9999px 0 0 9999px;
+}
+
+/* Keep closed hover zone strictly matching the W half-circle */
+.dial-hover-zone.zone-open {
+  width: 286px;
+  height: 500px;
+  top: -250px;
+}
+
+@media (max-width: 767px) {
+  .dial-hover-zone.zone-open {
+    width: 204px;
+    height: 368px;
+    top: -184px;
+  }
+  .page-main {
+    padding-left: var(--s-16);
+    padding-right: var(--s-16);
+    padding-top: calc(var(--s-72) + var(--s-8));
+    padding-bottom: calc(var(--s-72) + var(--s-72) + env(safe-area-inset-bottom));
+  }
+  /* Full-screen mobile chat keeping composer cleanly above on-screen keyboard */
+  .stylist-panel {
+    position: fixed;
+    left: 0;
+    right: 0;
+    bottom: 0;
+    height: calc(var(--chat-vvh, 100svh) - 68px);
+    max-height: none;
+    min-height: 0;
+    border-radius: var(--r-sheet) var(--r-sheet) 0 0;
+    z-index: 54;
+  }
+  .stylist-composer {
+    padding-bottom: max(var(--s-12), env(safe-area-inset-bottom));
+  }
+  /* Prevent toast & hand tray from colliding with dial on narrow 360px phones */
+  .toast-stack {
+    left: var(--s-12);
+    right: var(--s-12);
+    bottom: max(var(--s-16), env(safe-area-inset-bottom));
+    transform: none;
+    align-items: center;
+    z-index: 95;
+  }
+  .toast-item {
+    width: 100%;
+    max-width: 336px;
+  }
+  .hand-tray {
+    left: var(--s-12);
+    right: var(--s-12);
+    bottom: max(var(--s-72), calc(env(safe-area-inset-bottom) + 64px));
+    width: auto;
+    z-index: 50;
+  }
+  .decision-entries {
+    grid-template-columns: 1fr 1fr;
+  }
+}
+
+.toast-item {
+  touch-action: pan-y;
+}
+
+.toast-item.toast-error {
+  border-color: var(--accent);
+  background: var(--accent);
+  color: var(--accent-ink);
+}
+
+.toast-dismiss-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 32px;
+  min-height: 32px;
+  border: none;
+  border-radius: var(--r-full);
+  background: transparent;
+  color: inherit;
+  opacity: 0.8;
+  padding: 0;
+}
+
+.toast-dismiss-btn:hover {
+  opacity: 1;
+}
+
+/* Keep DialNav embedded desktop radius comfortable without overflow */
+@media (max-height: 680px) {
+  .dial-arc-panel {
+    transform: scale(0.9);
+  }
 }

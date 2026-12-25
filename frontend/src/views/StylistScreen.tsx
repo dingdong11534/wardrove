@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useRef, useState } from "react";
-import { Paperclip, Send, Square, Undo2 } from "lucide-react";
+import { Camera, Paperclip, Send, Square, Undo2 } from "lucide-react";
 import { api } from "../api";
 import type { AiDisclosure, AiProviderId, ChatMessage, Garment } from "../types";
 import { useHand } from "../context/HandContext";
@@ -58,6 +58,23 @@ export const StylistScreen: React.FC<Props> = ({ onOpenMemory, onItemCreated, no
   useEffect(() => {
     endRef.current?.scrollIntoView({ behavior: "smooth" });
   }, [messages.length, streaming]);
+
+  // Keep mobile full-screen chat height pinned above the on-screen keyboard via visualViewport
+  useEffect(() => {
+    const vv = window.visualViewport;
+    if (!vv) return;
+    const sync = () => {
+      document.documentElement.style.setProperty("--chat-vvh", `${Math.round(vv.height)}px`);
+    };
+    sync();
+    vv.addEventListener("resize", sync);
+    vv.addEventListener("scroll", sync);
+    return () => {
+      vv.removeEventListener("resize", sync);
+      vv.removeEventListener("scroll", sync);
+      document.documentElement.style.removeProperty("--chat-vvh");
+    };
+  }, []);
 
   const handleAttach = async (file: File) => {
     try {
@@ -335,7 +352,21 @@ export const StylistScreen: React.FC<Props> = ({ onOpenMemory, onItemCreated, no
         )}
 
         <form className="stylist-composer" onSubmit={(e) => void handleSubmit(e)}>
-          <label className="btn btn-icon" aria-label="Attach photo" title="Attach image (JPEG, PNG, WEBP, GIF, BMP, TIFF, HEIC, HEIF, AVIF)">
+          <label className="btn btn-icon" aria-label="Take photo with camera" title="Take photo">
+            <Camera size={18} />
+            <input
+              type="file"
+              accept={ACCEPT_IMAGES}
+              capture="environment"
+              style={{ display: "none" }}
+              onChange={(e) => {
+                const f = e.target.files?.[0];
+                if (f) void handleAttach(f);
+                e.target.value = "";
+              }}
+            />
+          </label>
+          <label className="btn btn-icon" aria-label="Attach photo from gallery" title="Attach image from gallery">
             <Paperclip size={18} />
             <input
               type="file"
