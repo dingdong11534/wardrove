@@ -8,7 +8,7 @@ export type GarmentState =
   | "misplaced"
   | "reserved";
 
-export type ThemeMode = "light" | "dark" | "system";
+export type ThemeMode = "light" | "dark" | "night" | "system";
 
 export interface PaletteSwatch {
   hex: string;

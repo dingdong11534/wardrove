@@ -1,4 +1,4 @@
-import React, { useMemo, useRef, useState } from "react";
+import React, { useEffect, useMemo, useRef, useState } from "react";
 import { motion, useMotionValue } from "motion/react";
 import { api } from "../api";
 import { formatLabel } from "../constants";
@@ -7,6 +7,7 @@ import { BASE_SPRINGS, scaleSpring, useMotionScale } from "../motion";
 import { StateNotice } from "../components/Shared";
 import { ProgressButton } from "../components/ActionControls";
 import { OutfitMixer } from "../components/OutfitMixer";
+import { useLivingTheme } from "../theme/ThemeContext";
 
 interface Props {
   garments: Garment[];
@@ -31,8 +32,10 @@ const DraggableGarmentCard: React.FC<{
   inCanvas: boolean;
   canvasRef: React.RefObject<HTMLDivElement | null>;
   onToggle: () => void;
-}> = ({ g, inCanvas, canvasRef, onToggle }) => {
+  onDragTheme: (g: Garment | null) => void;
+}> = ({ g, inCanvas, canvasRef, onToggle, onDragTheme }) => {
   const scale = useMotionScale();
+  const { setActiveGarment, setAmbientGarments, triggerSavedTheme } = useLivingTheme();
   const rotate = useMotionValue(0);
   const img = g.image_thumb_url || g.image_processed_url || g.image_original_url;
   const movedRef = useRef(false);
@@ -46,12 +49,14 @@ const DraggableGarmentCard: React.FC<{
       whileDrag={{ scale: 1.08, zIndex: 20, boxShadow: "var(--shadow-float)" }}
       onDragStart={() => {
         movedRef.current = true;
+        onDragTheme(g);
       }}
       onDrag={(_e, info) => {
         rotate.set(Math.max(-6, Math.min(6, info.velocity.x / 120)));
       }}
       onDragEnd={(_e, info) => {
         rotate.set(0);
+        onDragTheme(null);
         const rect = canvasRef.current?.getBoundingClientRect();
         if (
           rect &&
@@ -108,6 +113,7 @@ const DraggableCanvasSlot: React.FC<{
   onRemove: () => void;
 }> = ({ g, onRemove }) => {
   const scale = useMotionScale();
+  const { setActiveGarment, setAmbientGarments, triggerSavedTheme } = useLivingTheme();
   const rotate = useMotionValue(0);
   const img = g.image_thumb_url || g.image_processed_url || g.image_original_url;
 
@@ -164,6 +170,7 @@ export const OutfitBuilderScreen: React.FC<Props> = ({
   notify,
 }) => {
   const scale = useMotionScale();
+  const { setActiveGarment, setAmbientGarments, triggerSavedTheme } = useLivingTheme();
   const [selected, setSelected] = useState<Garment[]>([]);
   const [title, setTitle] = useState("");
   const [planDate, setPlanDate] = useState("");
@@ -181,6 +188,11 @@ export const OutfitBuilderScreen: React.FC<Props> = ({
     setSelected((prev) => (prev.some((x) => x.id === g.id) ? prev : [...prev, g]));
     setSavePhase("idle");
   };
+
+  useEffect(() => {
+    setAmbientGarments(selected.length > 0 ? selected : null, "Mixer outfit");
+    return () => setAmbientGarments(null);
+  }, [selected, setAmbientGarments]);
 
   const removeFromCanvas = (id: string) => {
     setSelected((prev) => prev.filter((x) => x.id !== id));
@@ -212,6 +224,7 @@ export const OutfitBuilderScreen: React.FC<Props> = ({
         await api.upsertPlanner(planDate, { outfit_id: created.id, note: outfitTitle });
       }
       setSavePhase("done");
+      triggerSavedTheme(selected, undefined, outfitTitle);
       onSaved();
       notify(planDate ? `Outfit saved and planned for ${planDate}` : "Outfit saved");
       window.setTimeout(() => setSavePhase("idle"), 1500);
@@ -360,6 +373,7 @@ export const OutfitBuilderScreen: React.FC<Props> = ({
                       inCanvas={inCanvas}
                       canvasRef={canvasRef}
                       onToggle={() => (inCanvas ? removeFromCanvas(g.id) : addToCanvas(g))}
+                      onDragTheme={setActiveGarment}
                     />
                   );
                 })}

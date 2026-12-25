@@ -1,9 +1,20 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { AnimatePresence, MotionConfig, motion } from "motion/react";
 import { api, ApiError } from "./api";
 import type { Garment, ThemeMode } from "./types";
-import { BASE_DURATIONS, ENTER_EASE } from "./motion";
-import { DialNav, type AppScreen, type DialSide } from "./components/DialNav";
+import type { AppThemeMode } from "./theme/engine";
+import { LivingThemeProvider, useLivingTheme } from "./theme/ThemeContext";
+import { BASE_DURATIONS, ENTER_EASE, useReducedMotionPref } from "./motion";
+import {
+  DEFAULT_DIAL_POS,
+  DialNav,
+  SCREEN_ORDER,
+  loadDialPosition,
+  saveDialPosition,
+  type AppScreen,
+  type DialPosition,
+} from "./components/DialNav";
+import { ThemeArcButton } from "./components/ThemeArcButton";
 import { ToastStack, type ToastMessage } from "./components/Shared";
 import { TodayScreen } from "./views/TodayScreen";
 import { WardrobeScreen } from "./views/WardrobeScreen";
@@ -14,37 +25,46 @@ import { PlannerScreen } from "./views/PlannerScreen";
 import { SettingsScreen } from "./views/SettingsScreen";
 import { MotionLabScreen } from "./views/MotionLabScreen";
 
-export default function App() {
+interface LeadingEdgeWave {
+  id: number;
+  x: number;
+  y: number;
+  endRadius: number;
+}
+
+function resolveTheme(mode: ThemeMode): AppThemeMode {
+  if (mode === "light" || mode === "dark" || mode === "night") return mode;
+  if (typeof window !== "undefined" && window.matchMedia("(prefers-color-scheme: dark)").matches) {
+    return "dark";
+  }
+  return "light";
+}
+
+function WardrobeAppInner({
+  theme,
+  resolvedTheme,
+  onThemeChange,
+}: {
+  theme: ThemeMode;
+  resolvedTheme: AppThemeMode;
+  onThemeChange: (next: ThemeMode, origin?: { x: number; y: number }) => void;
+}) {
+  const { ripple, setActiveGarment, triggerSavedTheme } = useLivingTheme();
+  const reduced = useReducedMotionPref();
+
   const [screen, setScreen] = useState<AppScreen>(() => {
     if (import.meta.env.DEV && window.location.hash === "#motion-lab") return "lab";
     return "today";
   });
+  const [screenDir, setScreenDir] = useState<1 | -1>(1);
   const [garments, setGarments] = useState<Garment[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
   const [isOffline, setIsOffline] = useState(false);
   const [selectedGarmentId, setSelectedGarmentId] = useState<string | null>(null);
   const [toasts, setToasts] = useState<ToastMessage[]>([]);
-  const [dialSide, setDialSide] = useState<DialSide>(() => {
-    try {
-      const saved = window.localStorage.getItem("wardrobe-dial-side");
-      if (saved === "left" || saved === "right") return saved;
-    } catch {
-      // ignore
-    }
-    return "right";
-  });
-  const [theme, setTheme] = useState<ThemeMode>(() => {
-    try {
-      const saved = window.localStorage.getItem("wardrobe-theme");
-      if (saved === "light" || saved === "dark" || saved === "system") return saved;
-    } catch {
-      // ignore
-    }
-    return "light";
-  });
+  const [dialPos, setDialPos] = useState<DialPosition>(() => loadDialPosition());
 
-  // Sync #motion-lab hash navigation in development only
   useEffect(() => {
     if (!import.meta.env.DEV) return;
     const onHash = () => {
@@ -54,85 +74,33 @@ export default function App() {
     return () => window.removeEventListener("hashchange", onHash);
   }, []);
 
-  const navigate = useCallback((next: AppScreen) => {
-    if (import.meta.env.DEV && next === "lab") {
-      window.location.hash = "motion-lab";
-    } else if (window.location.hash === "#motion-lab") {
-      window.history.replaceState(null, "", window.location.pathname + window.location.search);
-    }
-    setScreen(next);
-    window.scrollTo({ top: 0, behavior: "auto" });
-  }, []);
-
-  const handleDialSideChange = useCallback((next: DialSide) => {
-    setDialSide(next);
-    try {
-      window.localStorage.setItem("wardrobe-dial-side", next);
-    } catch {
-      // ignore
-    }
-  }, []);
-
-  const applyThemeDom = useCallback((next: ThemeMode) => {
-    const resolved =
-      next === "system"
-        ? window.matchMedia("(prefers-color-scheme: dark)").matches
-          ? "dark"
-          : "light"
-        : next;
-    document.documentElement.setAttribute("data-theme", resolved);
-    try {
-      window.localStorage.setItem("wardrobe-theme", next);
-    } catch {
-      // ignore
-    }
-  }, []);
-
-  useEffect(() => {
-    applyThemeDom(theme);
-  }, [theme, applyThemeDom]);
-
-  // 500ms circular dark mode wipe originating from the toggle switch
-  const handleThemeChange = useCallback(
-    (next: ThemeMode, origin?: { x: number; y: number }) => {
-      const reduced = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
-      const doc = document as Document & {
-        startViewTransition?: (cb: () => void) => { ready: Promise<void> };
-      };
-      if (origin && doc.startViewTransition && !reduced) {
-        const endRadius = Math.hypot(
-          Math.max(origin.x, window.innerWidth - origin.x),
-          Math.max(origin.y, window.innerHeight - origin.y)
-        );
-        const vt = doc.startViewTransition(() => {
-          setTheme(next);
-          applyThemeDom(next);
-        });
-        void vt.ready
-          .then(() => {
-            document.documentElement.animate(
-              {
-                clipPath: [
-                  `circle(0px at ${origin.x}px ${origin.y}px)`,
-                  `circle(${endRadius}px at ${origin.x}px ${origin.y}px)`,
-                ],
-              },
-              {
-                duration: BASE_DURATIONS.wipe * 1000,
-                easing: "cubic-bezier(0.23, 1, 0.32, 1)",
-                pseudoElement: "::view-transition-new(root)",
-              }
-            );
-          })
-          .catch(() => {
-            // fallback already applied
-          });
-        return;
+  const navigate = useCallback(
+    (next: AppScreen, direction?: 1 | -1) => {
+      const dir =
+        direction ?? ((SCREEN_ORDER[next] ?? 0) >= (SCREEN_ORDER[screen] ?? 0) ? 1 : -1);
+      setScreenDir(dir);
+      if (import.meta.env.DEV && next === "lab") {
+        window.location.hash = "motion-lab";
+      } else if (window.location.hash === "#motion-lab") {
+        window.history.replaceState(null, "", window.location.pathname + window.location.search);
       }
-      setTheme(next);
+      if (next !== "item") {
+        setActiveGarment(null);
+      }
+      setScreen(next);
+      window.scrollTo({ top: 0, behavior: "auto" });
     },
-    [applyThemeDom]
+    [screen, setActiveGarment]
   );
+
+  const handleDialPosChange = useCallback((next: DialPosition) => {
+    setDialPos(next);
+    saveDialPosition(next);
+  }, []);
+
+  const handleResetDial = useCallback(() => {
+    handleDialPosChange(DEFAULT_DIAL_POS);
+  }, [handleDialPosChange]);
 
   const dismissToast = useCallback((id: string) => {
     setToasts((prev) => prev.filter((t) => t.id !== id));
@@ -158,8 +126,18 @@ export default function App() {
     try {
       const [gRes, pRes] = await Promise.all([api.listGarments(), api.getProfile()]);
       setGarments(gRes.items);
-      if (pRes.theme === "light" || pRes.theme === "dark" || pRes.theme === "system") {
-        setTheme(pRes.theme);
+      // Respect local "night" mode since backend schema only accepts light | dark | system
+      let localStored: string | null = null;
+      try {
+        localStored = window.localStorage.getItem("wardrobe-theme");
+      } catch {
+        // ignore
+      }
+      if (
+        localStored !== "night" &&
+        (pRes.theme === "light" || pRes.theme === "dark" || pRes.theme === "system")
+      ) {
+        onThemeChange(pRes.theme);
       }
       setIsOffline(false);
     } catch (err) {
@@ -173,7 +151,7 @@ export default function App() {
     } finally {
       setLoading(false);
     }
-  }, []);
+  }, [onThemeChange]);
 
   useEffect(() => {
     void loadWardrobe();
@@ -232,7 +210,13 @@ export default function App() {
     }
   };
 
-  const handleItemSaved = (saved: Garment) => {
+  const handleOpenItem = (g: Garment, origin?: { x: number; y: number }) => {
+    setSelectedGarmentId(g.id);
+    setActiveGarment(g, origin);
+    navigate("item", 1);
+  };
+
+  const handleItemSaved = (saved: Garment, origin?: { x: number; y: number }) => {
     setGarments((prev) => {
       const idx = prev.findIndex((x) => x.id === saved.id);
       if (idx >= 0) {
@@ -242,143 +226,290 @@ export default function App() {
       }
       return [saved, ...prev];
     });
+    triggerSavedTheme([saved], origin, saved.name);
   };
 
-  const resolvedTheme: "light" | "dark" =
-    theme === "dark" ||
-    (theme === "system" &&
-      typeof window !== "undefined" &&
-      window.matchMedia("(prefers-color-scheme: dark)").matches)
-      ? "dark"
-      : "light";
+  const sideClass = dialPos.side === "right" ? "shell-dial-right" : "shell-dial-left";
+
+  return (
+    <div className={`app-shell ${sideClass}`}>
+      {/* Theme color ripple overlay (opening a garment or saving an outfit/item) */}
+      <AnimatePresence>
+        {ripple && !reduced && (
+          <motion.div
+            key={ripple.id}
+            className="color-spread-ripple"
+            aria-hidden="true"
+            style={{
+              left: ripple.x,
+              top: ripple.y,
+              backgroundColor: ripple.color,
+            }}
+            initial={{ scale: 0.04, opacity: 0.28 }}
+            animate={{ scale: 28, opacity: 0 }}
+            exit={{ opacity: 0 }}
+            transition={{ duration: 0.72, ease: ENTER_EASE }}
+          />
+        )}
+      </AnimatePresence>
+
+      {/* Single Light / Dark / Night arc button pinned top-right */}
+      <ThemeArcButton mode={resolvedTheme} onSelect={onThemeChange} />
+
+      <DialNav
+        activeScreen={screen}
+        dialPos={dialPos}
+        onDialPosChange={handleDialPosChange}
+        onNavigate={navigate}
+      />
+
+      {isOffline && screen !== "wardrobe" && screen !== "today" && screen !== "lab" && (
+        <div className="offline-banner" role="alert">
+          <span>Local server is offline. Start the backend on port 8000 to sync changes.</span>
+          <button type="button" className="btn" onClick={() => void loadWardrobe()}>
+            Retry
+          </button>
+        </div>
+      )}
+
+      <main className="page-main">
+        <AnimatePresence mode="wait" initial={false}>
+          <motion.div
+            key={screen === "item" ? `item-${selectedGarmentId}` : screen}
+            initial={reduced ? { opacity: 0 } : { opacity: 0, y: screenDir * 14 }}
+            animate={{ opacity: 1, y: 0 }}
+            exit={reduced ? { opacity: 0 } : { opacity: 0, y: screenDir * -10 }}
+            transition={{ duration: BASE_DURATIONS.screen, ease: ENTER_EASE }}
+          >
+            {screen === "today" && (
+              <TodayScreen
+                garments={garments}
+                isOffline={isOffline}
+                onOpenItem={handleOpenItem}
+                onOpenAdd={() => navigate("add", 1)}
+                onOutfitChanged={() => void loadWardrobe()}
+                notify={(msg) => notify(msg)}
+              />
+            )}
+
+            {screen === "wardrobe" && (
+              <WardrobeScreen
+                garments={garments}
+                loading={loading}
+                error={error}
+                isOffline={isOffline}
+                onRetry={() => void loadWardrobe()}
+                onOpenItem={handleOpenItem}
+                onOpenAdd={() => navigate("add", 1)}
+                onOpenBuilder={() => navigate("builder", 1)}
+                onToggleWash={(g) => void handleToggleWash(g)}
+                onDeleteItem={(g) => void handleDeleteItem(g)}
+              />
+            )}
+
+            {screen === "add" && (
+              <AddItemScreen
+                isOffline={isOffline}
+                onItemSaved={handleItemSaved}
+                onDone={() => navigate("wardrobe", -1)}
+                notify={(msg) => notify(msg)}
+              />
+            )}
+
+            {screen === "item" && selectedGarmentId && (
+              <ItemDetailScreen
+                garmentId={selectedGarmentId}
+                onBack={() => navigate("wardrobe", -1)}
+                onUpdated={handleItemSaved}
+                onDeleted={(id, affectedCount) => {
+                  setGarments((prev) => prev.filter((x) => x.id !== id));
+                  setActiveGarment(null);
+                  navigate("wardrobe", -1);
+                  notify(
+                    affectedCount > 0
+                      ? `Item deleted (${affectedCount} ${affectedCount === 1 ? "outfit" : "outfits"} kept with missing piece)`
+                      : "Item deleted"
+                  );
+                }}
+                onOpenPlanner={() => navigate("planner", 1)}
+                notify={(msg) => notify(msg)}
+              />
+            )}
+
+            {screen === "builder" && (
+              <OutfitBuilderScreen
+                garments={garments}
+                isOffline={isOffline}
+                onBack={() => navigate("wardrobe", -1)}
+                onSaved={() => void loadWardrobe()}
+                notify={(msg) => notify(msg)}
+              />
+            )}
+
+            {screen === "planner" && (
+              <PlannerScreen
+                isOffline={isOffline}
+                onOpenBuilder={() => navigate("builder", 1)}
+                notify={notify}
+              />
+            )}
+
+            {screen === "settings" && (
+              <SettingsScreen
+                theme={theme}
+                resolvedTheme={resolvedTheme}
+                dialSide={dialPos.side}
+                isOffline={isOffline}
+                onThemeChange={onThemeChange}
+                onDialSideChange={(side) => handleDialPosChange({ ...dialPos, side })}
+                onResetDial={handleResetDial}
+                onDataErased={() => void loadWardrobe()}
+                notify={(msg) => notify(msg)}
+              />
+            )}
+
+            {import.meta.env.DEV && screen === "lab" && (
+              <MotionLabScreen
+                garments={garments}
+                theme={resolvedTheme}
+                onThemeChange={onThemeChange}
+                onExit={() => navigate("today", -1)}
+              />
+            )}
+          </motion.div>
+        </AnimatePresence>
+      </main>
+
+      <ToastStack toasts={toasts} onDismiss={dismissToast} />
+    </div>
+  );
+}
+
+export default function App() {
+  const [theme, setTheme] = useState<ThemeMode>(() => {
+    try {
+      const saved = window.localStorage.getItem("wardrobe-theme");
+      if (saved === "light" || saved === "dark" || saved === "night" || saved === "system") {
+        return saved;
+      }
+    } catch {
+      // ignore
+    }
+    return "light";
+  });
+
+  const [edgeWave, setEdgeWave] = useState<LeadingEdgeWave | null>(null);
+  const waveTimerRef = useRef<number | null>(null);
+
+  const applyThemeDom = useCallback((next: ThemeMode) => {
+    const resolved = resolveTheme(next);
+    document.documentElement.setAttribute("data-theme", resolved);
+    try {
+      window.localStorage.setItem("wardrobe-theme", next);
+    } catch {
+      // ignore
+    }
+  }, []);
+
+  useEffect(() => {
+    applyThemeDom(theme);
+  }, [theme, applyThemeDom]);
+
+  useEffect(() => {
+    return () => {
+      if (waveTimerRef.current) window.clearTimeout(waveTimerRef.current);
+    };
+  }, []);
+
+  // 700ms circular theme wipe with accent-colored leading edge + crossfade fallback
+  const handleThemeChange = useCallback(
+    (next: ThemeMode, origin?: { x: number; y: number }) => {
+      const reduced = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+      const doc = document as Document & {
+        startViewTransition?: (cb: () => void) => {
+          ready: Promise<void>;
+          finished: Promise<void>;
+        };
+      };
+
+      // Sync backend profile when choosing light/dark/system ("night" persists locally & syncs "dark")
+      if (origin && doc.startViewTransition && !reduced) {
+        const endRadius = Math.hypot(
+          Math.max(origin.x, window.innerWidth - origin.x),
+          Math.max(origin.y, window.innerHeight - origin.y)
+        );
+        const waveId = Date.now();
+        setEdgeWave({ id: waveId, x: origin.x, y: origin.y, endRadius: endRadius + 24 });
+        if (waveTimerRef.current) window.clearTimeout(waveTimerRef.current);
+        waveTimerRef.current = window.setTimeout(() => setEdgeWave(null), 780);
+
+        document.documentElement.setAttribute("data-vt-switching", "true");
+        const vt = doc.startViewTransition(() => {
+          setTheme(next);
+          applyThemeDom(next);
+        });
+        void vt.ready
+          .then(() => {
+            document.documentElement.animate(
+              {
+                clipPath: [
+                  `circle(0px at ${origin.x}px ${origin.y}px)`,
+                  `circle(${endRadius}px at ${origin.x}px ${origin.y}px)`,
+                ],
+              },
+              {
+                duration: 700,
+                easing: "cubic-bezier(0.23, 1, 0.32, 1)",
+                pseudoElement: "::view-transition-new(root)",
+              }
+            );
+          })
+          .catch(() => {
+            // fallback already applied
+          });
+        void vt.finished.finally(() => {
+          document.documentElement.removeAttribute("data-vt-switching");
+        });
+        return;
+      }
+
+      setTheme(next);
+      applyThemeDom(next);
+    },
+    [applyThemeDom]
+  );
+
+  const resolvedTheme = resolveTheme(theme);
 
   return (
     <MotionConfig reducedMotion="user">
-      <div className="app-shell">
-        <DialNav activeScreen={screen} dialSide={dialSide} onNavigate={navigate} />
-
-        {isOffline && screen !== "wardrobe" && screen !== "today" && screen !== "lab" && (
-          <div className="offline-banner" role="alert">
-            <span>Local server is offline. Start the backend on port 8000 to sync changes.</span>
-            <button type="button" className="btn" onClick={() => void loadWardrobe()}>
-              Retry
-            </button>
-          </div>
-        )}
-
-        <main className="page-main">
-          <AnimatePresence mode="wait" initial={false}>
+      <LivingThemeProvider mode={resolvedTheme}>
+        <WardrobeAppInner
+          theme={theme}
+          resolvedTheme={resolvedTheme}
+          onThemeChange={handleThemeChange}
+        />
+        {/* Soft accent leading-edge ring slightly ahead of the 700ms View Transition circle wipe */}
+        <AnimatePresence>
+          {edgeWave && (
             <motion.div
-              key={screen === "item" ? `item-${selectedGarmentId}` : screen}
-              initial={{ opacity: 0, y: 8 }}
-              animate={{ opacity: 1, y: 0 }}
-              exit={{ opacity: 0, y: -8 }}
-              transition={{ duration: BASE_DURATIONS.screen, ease: ENTER_EASE }}
-            >
-              {screen === "today" && (
-                <TodayScreen
-                  garments={garments}
-                  isOffline={isOffline}
-                  onOpenItem={(g) => {
-                    setSelectedGarmentId(g.id);
-                    navigate("item");
-                  }}
-                  onOpenAdd={() => navigate("add")}
-                  onOutfitChanged={() => void loadWardrobe()}
-                  notify={(msg) => notify(msg)}
-                />
-              )}
-
-              {screen === "wardrobe" && (
-                <WardrobeScreen
-                  garments={garments}
-                  loading={loading}
-                  error={error}
-                  isOffline={isOffline}
-                  onRetry={() => void loadWardrobe()}
-                  onOpenItem={(g) => {
-                    setSelectedGarmentId(g.id);
-                    navigate("item");
-                  }}
-                  onOpenAdd={() => navigate("add")}
-                  onOpenBuilder={() => navigate("builder")}
-                  onToggleWash={(g) => void handleToggleWash(g)}
-                  onDeleteItem={(g) => void handleDeleteItem(g)}
-                />
-              )}
-
-              {screen === "add" && (
-                <AddItemScreen
-                  isOffline={isOffline}
-                  onItemSaved={handleItemSaved}
-                  onDone={() => navigate("wardrobe")}
-                  notify={(msg) => notify(msg)}
-                />
-              )}
-
-              {screen === "item" && selectedGarmentId && (
-                <ItemDetailScreen
-                  garmentId={selectedGarmentId}
-                  onBack={() => navigate("wardrobe")}
-                  onUpdated={handleItemSaved}
-                  onDeleted={(id, affectedCount) => {
-                    setGarments((prev) => prev.filter((x) => x.id !== id));
-                    navigate("wardrobe");
-                    notify(
-                      affectedCount > 0
-                        ? `Item deleted (${affectedCount} ${affectedCount === 1 ? "outfit" : "outfits"} kept with missing piece)`
-                        : "Item deleted"
-                    );
-                  }}
-                  onOpenPlanner={() => navigate("planner")}
-                  notify={(msg) => notify(msg)}
-                />
-              )}
-
-              {screen === "builder" && (
-                <OutfitBuilderScreen
-                  garments={garments}
-                  isOffline={isOffline}
-                  onBack={() => navigate("wardrobe")}
-                  onSaved={() => void loadWardrobe()}
-                  notify={(msg) => notify(msg)}
-                />
-              )}
-
-              {screen === "planner" && (
-                <PlannerScreen
-                  isOffline={isOffline}
-                  onOpenBuilder={() => navigate("builder")}
-                  notify={notify}
-                />
-              )}
-
-              {screen === "settings" && (
-                <SettingsScreen
-                  theme={theme}
-                  dialSide={dialSide}
-                  isOffline={isOffline}
-                  onThemeChange={handleThemeChange}
-                  onDialSideChange={handleDialSideChange}
-                  onDataErased={() => void loadWardrobe()}
-                  notify={(msg) => notify(msg)}
-                />
-              )}
-
-              {import.meta.env.DEV && screen === "lab" && (
-                <MotionLabScreen
-                  garments={garments}
-                  theme={resolvedTheme}
-                  onThemeChange={handleThemeChange}
-                  onExit={() => navigate("today")}
-                />
-              )}
-            </motion.div>
-          </AnimatePresence>
-        </main>
-
-        <ToastStack toasts={toasts} onDismiss={dismissToast} />
-      </div>
+              key={edgeWave.id}
+              className="theme-leading-edge"
+              aria-hidden="true"
+              style={{
+                left: edgeWave.x,
+                top: edgeWave.y,
+                width: edgeWave.endRadius * 2,
+                height: edgeWave.endRadius * 2,
+              }}
+              initial={{ scale: 0.015, opacity: 0.72 }}
+              animate={{ scale: 1.02, opacity: 0 }}
+              exit={{ opacity: 0 }}
+              transition={{ duration: 0.7, ease: [0.23, 1, 0.32, 1] }}
+            />
+          )}
+        </AnimatePresence>
+      </LivingThemeProvider>
     </MotionConfig>
   );
 }

@@ -26,8 +26,9 @@ import {
   useMotionScale,
 } from "../motion";
 import { CheckmarkDraw, SkeletonCrossfade, StateNotice } from "../components/Shared";
-import { BottomSheet, LiquidHeartButton } from "../components/ActionControls";
+import { BottomSheet, LiquidHeartButton, PressButton } from "../components/ActionControls";
 import { FlatLayHero } from "../components/FlatLayHero";
+import { useLivingTheme } from "../theme/ThemeContext";
 
 interface Props {
   garments: Garment[];
@@ -74,6 +75,7 @@ export const TodayScreen: React.FC<Props> = ({
   notify,
 }) => {
   const scale = useMotionScale();
+  const { setAmbientGarments, triggerSavedTheme } = useLivingTheme();
   const [ctx, setCtx] = useState<OutfitContext>({
     occasion: "college",
     time_of_day: "morning",
@@ -137,6 +139,14 @@ export const TodayScreen: React.FC<Props> = ({
   const activeKey = rawActive ? comboKey(rawActive) : "";
   const activeGarments = rawActive ? swappedPieces[activeKey] || rawActive.garments : [];
 
+  // Drive Priority-3 ambient living theme from Today / carousel outfit (150ms debounced in context)
+  useEffect(() => {
+    if (activeGarments.length > 0 && rawActive) {
+      setAmbientGarments(activeGarments, rawActive.title);
+    }
+    return () => setAmbientGarments(null);
+  }, [activeKey, rawActive?.title]); // eslint-disable-line react-hooks/exhaustive-deps
+
   const handleSwapPiece = (oldId: string, replacement: Garment) => {
     if (!rawActive) return;
     const nextPieces = activeGarments.map((g) => (g.id === oldId ? replacement : g));
@@ -146,7 +156,8 @@ export const TodayScreen: React.FC<Props> = ({
 
   const saveOrWear = async (
     outfit: RecommendedOutfit,
-    opts: { isFav?: boolean; status?: "saved" | "worn" }
+    opts: { isFav?: boolean; status?: "saved" | "worn" },
+    origin?: { x: number; y: number }
   ) => {
     const key = comboKey(outfit);
     const existing = savedIds[key];
@@ -188,6 +199,7 @@ export const TodayScreen: React.FC<Props> = ({
         ...prev,
         [key]: { id: created.id, isFav: created.is_favourite, status: created.status === "worn" ? "worn" : "saved" },
       }));
+      triggerSavedTheme(activeGarments, origin, outfit.title);
       onOutfitChanged();
       notify(opts.status === "worn" ? "Outfit logged as worn today" : opts.isFav ? "Outfit favourited" : "Outfit saved");
     } catch (err) {
@@ -288,22 +300,35 @@ export const TodayScreen: React.FC<Props> = ({
 
                 {/* One primary button per view ("Wear this") + Save + Liquid heart */}
                 <div className="row-12">
-                  <motion.button
+                  <PressButton
                     type="button"
-                    whileTap={{ scale: 0.96 }}
-                    className="btn btn-primary"
+                    variant="primary"
                     disabled={activeSaved?.status === "worn"}
-                    onClick={() => void saveOrWear(rawActive, { status: "worn" })}
+                    onClick={(e) => {
+                      const r = e.currentTarget.getBoundingClientRect();
+                      void saveOrWear(
+                        rawActive,
+                        { status: "worn" },
+                        { x: r.left + r.width / 2, y: r.top + r.height / 2 }
+                      );
+                    }}
                   >
                     {activeSaved?.status === "worn" && <CheckmarkDraw size={24} />}
                     <span>{activeSaved?.status === "worn" ? "Worn today" : "Wear this"}</span>
-                  </motion.button>
+                  </PressButton>
                   <motion.button
                     type="button"
                     whileTap={{ scale: 0.96 }}
                     className="btn"
                     disabled={Boolean(activeSaved)}
-                    onClick={() => void saveOrWear(rawActive, { status: "saved" })}
+                    onClick={(e) => {
+                      const r = e.currentTarget.getBoundingClientRect();
+                      void saveOrWear(
+                        rawActive,
+                        { status: "saved" },
+                        { x: r.left + r.width / 2, y: r.top + r.height / 2 }
+                      );
+                    }}
                   >
                     {activeSaved && <CheckmarkDraw size={24} />}
                     <span>{activeSaved ? "Saved" : "Save outfit"}</span>

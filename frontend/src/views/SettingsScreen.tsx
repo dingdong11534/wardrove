@@ -2,6 +2,8 @@ import React, { useEffect, useState } from "react";
 import { api } from "../api";
 import type { ErasePreview, EraseSelection, ThemeMode, UserProfile } from "../types";
 import type { DialSide } from "../components/DialNav";
+import type { AppThemeMode } from "../theme/engine";
+import { useLivingTheme } from "../theme/ThemeContext";
 import { StateNotice } from "../components/Shared";
 import {
   BottomSheet,
@@ -12,10 +14,12 @@ import {
 
 interface Props {
   theme: ThemeMode;
+  resolvedTheme: AppThemeMode;
   dialSide: DialSide;
   isOffline: boolean;
   onThemeChange: (next: ThemeMode, origin?: { x: number; y: number }) => void;
   onDialSideChange: (side: DialSide) => void;
+  onResetDial: () => void;
   onDataErased: () => void;
   notify: (text: string) => void;
 }
@@ -32,13 +36,16 @@ const ERASE_OPTIONS: { key: keyof EraseSelection; label: string; erases: string;
 
 export const SettingsScreen: React.FC<Props> = ({
   theme,
+  resolvedTheme,
   dialSide,
   isOffline,
   onThemeChange,
   onDialSideChange,
+  onResetDial,
   onDataErased,
   notify,
 }) => {
+  const { colorFollows, strength, setColorFollows, setStrength } = useLivingTheme();
   const [profile, setProfile] = useState<UserProfile | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
@@ -132,12 +139,13 @@ export const SettingsScreen: React.FC<Props> = ({
     }
   };
 
-  const handleToggleDark = (e: React.MouseEvent<HTMLButtonElement>) => {
+  const handlePickMode = (next: AppThemeMode, e: React.MouseEvent<HTMLButtonElement>) => {
     const rect = e.currentTarget.getBoundingClientRect();
-    const next: ThemeMode = theme === "dark" ? "light" : "dark";
     onThemeChange(next, { x: rect.left + rect.width / 2, y: rect.top + rect.height / 2 });
     if (profile && !isOffline) {
-      void api.updateProfile({ ...profile, theme: next }).catch(() => {
+      // Backend DB CHECK allows light | dark | system; Night persists locally and syncs as dark
+      const dbTheme = next === "night" ? "dark" : next;
+      void api.updateProfile({ ...profile, theme: dbTheme }).catch(() => {
         // local theme already applied
       });
     }
@@ -182,27 +190,70 @@ export const SettingsScreen: React.FC<Props> = ({
           <div className="stack-4">
             <h2 className="h-section">Appearance</h2>
             <p className="text-body text-muted">
-              Switch between light and dark themes. Changes persist on this device and in the database.
+              Choose Light, Dark, or Night (a dimmer ink ground for dark rooms). Night is saved on this device.
+            </p>
+          </div>
+          <div className="row-8" role="group" aria-label="Theme mode">
+            {(["light", "dark", "night"] as const).map((m) => (
+              <button
+                key={m}
+                type="button"
+                className={resolvedTheme === m ? "btn btn-primary" : "btn"}
+                aria-pressed={resolvedTheme === m}
+                onClick={(e) => handlePickMode(m, e)}
+              >
+                {m === "light" ? "Light" : m === "dark" ? "Dark" : "Night"}
+              </button>
+            ))}
+          </div>
+        </div>
+
+        <div className="row-between" style={{ paddingTop: 12 }}>
+          <div className="stack-4">
+            <h3 className="h-sub">Color follows my clothes</h3>
+            <p className="text-small text-muted">
+              Derive subtle page tints and accent color from the garment or outfit on screen.
             </p>
           </div>
           <div className="toggle-switch-wrap">
-            <span className="text-small text-muted">{theme === "dark" ? "Dark" : "Light"}</span>
+            <span className="text-small text-muted">{colorFollows ? "On" : "Off"}</span>
             <ToggleSwitch
-              checked={theme === "dark"}
-              label="Dark theme"
-              onToggle={handleToggleDark}
+              checked={colorFollows}
+              label="Color follows my clothes"
+              onToggle={() => {
+                const next = !colorFollows;
+                setColorFollows(next);
+                notify(next ? "Living color turned on" : "Default tokens restored");
+              }}
             />
           </div>
         </div>
 
-        <div className="row-between" style={{ paddingTop: 8 }}>
+        <div className="row-between" style={{ paddingTop: 8, gap: 16 }}>
+          <label htmlFor="color-strength-slider" className="h-sub">
+            Color strength ({Math.round(strength * 100)}%)
+          </label>
+          <input
+            id="color-strength-slider"
+            type="range"
+            min={0}
+            max={100}
+            step={5}
+            disabled={!colorFollows}
+            value={Math.round(strength * 100)}
+            onChange={(e) => setStrength(Number(e.target.value) / 100)}
+            style={{ width: 220, maxWidth: "55%" }}
+          />
+        </div>
+
+        <div className="row-between" style={{ paddingTop: 12 }}>
           <div className="stack-4">
-            <h3 className="h-sub">Dial side (phone)</h3>
+            <h3 className="h-sub">Dial position</h3>
             <p className="text-small text-muted">
-              Place the thumb navigation dial on the left or right edge on phones.
+              Default is the left edge. You can also drag the swing tag to either edge at any height.
             </p>
           </div>
-          <div className="row-8" role="group" aria-label="Phone dial side">
+          <div className="row-8" role="group" aria-label="Dial position">
             <button
               type="button"
               className={dialSide === "left" ? "btn btn-primary" : "btn"}
@@ -224,6 +275,16 @@ export const SettingsScreen: React.FC<Props> = ({
               }}
             >
               Right
+            </button>
+            <button
+              type="button"
+              className="btn btn-ghost"
+              onClick={() => {
+                onResetDial();
+                notify("Dial position reset");
+              }}
+            >
+              Reset dial position
             </button>
           </div>
         </div>

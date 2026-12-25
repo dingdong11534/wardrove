@@ -17,16 +17,22 @@
   flex: 1;
 }
 
-/* Desktop leaves clear horizontal space so content NEVER sits under the resting 96px left arc */
+/* Desktop leaves clear horizontal space on the side where the swing-tag dial hangs */
 @media (min-width: 768px) {
-  .page-main {
-    padding: var(--s-32) var(--s-32) var(--s-48) 120px;
+  .shell-dial-left .page-main {
+    padding: var(--s-32) var(--s-72) var(--s-48) 124px;
+  }
+  .shell-dial-right .page-main {
+    padding: var(--s-32) 124px var(--s-48) var(--s-32);
   }
 }
 
 @media (min-width: 1280px) {
-  .page-main {
-    padding: var(--s-48) var(--s-48) var(--s-72) 128px;
+  .shell-dial-left .page-main {
+    padding: var(--s-48) var(--s-72) var(--s-72) 136px;
+  }
+  .shell-dial-right .page-main {
+    padding: var(--s-48) 136px var(--s-72) var(--s-48);
   }
 }
 
@@ -143,7 +149,7 @@
 .btn-destructive {
   background: var(--accent);
   border-color: var(--accent);
-  color: var(--bg);
+  color: var(--accent-ink);
 }
 
 .btn-icon {
@@ -210,205 +216,94 @@
 }
 
 /* =========================================================================
-   Dial Navigation (Desktop left arc + Phone thumb arc)
+   Magnetic buttons, Living theme ripples, Light / Dark / Night arc button
    ========================================================================= */
-.dial-root {
+.magnetic-outer {
+  display: inline-flex;
   position: relative;
-  z-index: 50;
 }
 
-.dial-desktop {
-  display: none;
+.magnetic-inner {
+  display: inline-flex;
 }
 
-@media (min-width: 768px) {
-  .dial-desktop {
-    position: fixed;
-    left: 0;
-    top: 50%;
-    transform: translateY(-50%);
-    width: 108px;
-    height: 210px;
-    display: block;
-    z-index: 50;
-  }
-
-  .dial-desktop.is-expanded {
-    width: 248px;
-    height: 440px;
-  }
-
-  .dial-arc-surface {
-    position: absolute;
-    left: 0;
-    top: 50%;
-    transform: translateY(-50%);
-    border-radius: 0 9999px 9999px 0;
-    background: var(--surface);
-    border: 1px solid var(--line);
-    border-left: none;
-    box-shadow: var(--shadow-float);
-    cursor: grab;
-    touch-action: none;
-  }
-
-  .dial-hub {
-    position: absolute;
-    left: 16px;
-    top: 50%;
-    transform: translateY(-50%);
-    width: 44px;
-    height: 44px;
-    border-radius: var(--r-full);
-    border: 1px solid var(--ink);
-    background: var(--ink);
-    color: var(--bg);
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    z-index: 4;
-    box-shadow: var(--shadow-float);
-  }
-
-  .dial-hub.is-active {
-    background: var(--accent);
-    border-color: var(--accent);
-  }
-
-  .dial-item {
-    position: absolute;
-    left: -6px;
-    top: calc(50% - 22px);
-    min-height: 44px;
-    min-width: 44px;
-    padding: 0 var(--s-8);
-    border: 1px solid transparent;
-    border-radius: var(--r-full);
-    background: var(--bg);
-    color: var(--muted);
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
-    gap: var(--s-8);
-    font-size: var(--text-15);
-    font-weight: 500;
-    white-space: nowrap;
-    z-index: 3;
-    transition: color 150ms var(--ease-enter), background-color 150ms var(--ease-enter), border-color 150ms var(--ease-enter);
-  }
-
-  .dial-item.is-expanded {
-    padding: 0 var(--s-12);
-    border-color: var(--line);
-    box-shadow: var(--shadow-float);
-  }
-
-  .dial-item.is-active {
-    background: var(--ink);
-    color: var(--bg);
-    border-color: var(--ink);
-  }
-
-  .dial-item-label {
-    display: inline-block;
-  }
-}
-
-/* Embedded dial preview inside #motion-lab */
-.dial-embedded-wrap {
-  position: relative;
-  width: 300px;
-  height: 440px;
-  overflow: hidden;
-  border: 1px solid var(--line);
-  border-radius: var(--r-sheet);
-  background: var(--bg);
-}
-
-.dial-embedded-wrap .dial-desktop {
-  display: block;
-  position: absolute;
-  left: 0;
-  top: 50%;
-  transform: translateY(-50%);
-  width: 248px;
-  height: 440px;
-}
-
-/* Phone thumb-reach half-circle dial */
-.dial-mobile {
-  display: block;
-}
-
-@media (min-width: 768px) {
-  .dial-mobile {
-    display: none;
-  }
-}
-
-.dial-mobile-scrim {
-  position: fixed;
-  inset: 0;
-  z-index: 48;
-  background: color-mix(in srgb, var(--ink) 28%, transparent);
-}
-
-.dial-mobile-handle {
-  position: fixed;
-  bottom: calc(20px + env(safe-area-inset-bottom));
-  z-index: 55;
-  min-height: 48px;
-  padding: 0 var(--s-16);
-  background: var(--ink);
-  color: var(--bg);
-  border: none;
+.magnetic-label {
   display: inline-flex;
   align-items: center;
   gap: var(--s-8);
-  font-size: var(--text-15);
-  font-weight: 500;
-  box-shadow: var(--shadow-float);
 }
 
-.dial-handle-right {
-  right: 0;
-  border-radius: var(--r-full) 0 0 var(--r-full);
-}
-
-.dial-handle-left {
-  left: 0;
-  border-radius: 0 var(--r-full) var(--r-full) 0;
-}
-
-.dial-mobile-arc {
+.color-spread-ripple {
   position: fixed;
-  bottom: calc(80px + env(safe-area-inset-bottom));
+  width: 80px;
+  height: 80px;
+  margin-left: -40px;
+  margin-top: -40px;
+  border-radius: var(--r-full);
+  pointer-events: none;
+  z-index: 4;
+}
+
+.theme-leading-edge {
+  position: fixed;
+  border-radius: var(--r-full);
+  border: 3px solid var(--accent);
+  transform: translate(-50%, -50%);
+  pointer-events: none;
+  z-index: 1200;
+}
+
+.theme-arc-anchor {
+  position: fixed;
+  top: calc(var(--s-16) + env(safe-area-inset-top));
+  right: var(--s-16);
+  z-index: 62;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+@media (min-width: 768px) {
+  .theme-arc-anchor {
+    top: var(--s-24);
+    right: var(--s-24);
+  }
+}
+
+.theme-arc-trigger {
+  width: 44px;
+  height: 44px;
+  border-radius: var(--r-full);
+  border: 1px solid var(--line);
+  background: var(--surface);
+  color: var(--ink);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  box-shadow: var(--shadow-float);
+  padding: 0;
+}
+
+.theme-arc-icon-wrap {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.theme-arc-fan {
+  position: absolute;
+  top: 22px;
+  right: 22px;
   width: 0;
   height: 0;
-  z-index: 54;
+  z-index: 61;
 }
 
-.dial-arc-right { right: 20px; }
-.dial-arc-left { left: 20px; }
-
-.dial-mobile-disc {
+.theme-arc-option {
   position: absolute;
-  bottom: -44px;
-  width: 244px;
-  height: 276px;
-  border-radius: 244px 244px 0 0;
-  background: var(--surface);
-  border: 1px solid var(--line);
-  box-shadow: var(--shadow-float);
-}
-
-.dial-arc-right .dial-mobile-disc { right: -44px; }
-.dial-arc-left .dial-mobile-disc { left: -44px; }
-
-.dial-mobile-item {
-  position: absolute;
-  top: -22px;
-  min-height: 44px;
+  top: -20px;
+  right: -28px;
+  min-height: 40px;
   padding: 0 var(--s-12);
   border-radius: var(--r-full);
   border: 1px solid var(--line);
@@ -423,31 +318,318 @@
   box-shadow: var(--shadow-float);
 }
 
-.dial-mobile-item.is-active {
+.theme-arc-option.is-active {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: var(--accent-ink);
+}
+
+.theme-morph-svg {
+  display: block;
+}
+
+/* =========================================================================
+   Draggable Swing-Tag Dial Navigation (defaults left, mirrors inward)
+   ========================================================================= */
+.dial-dock {
+  z-index: 56;
+  display: flex;
+  align-items: center;
+  touch-action: none;
+}
+
+.dial-dock.is-dragging {
+  z-index: 80;
+  cursor: grabbing;
+}
+
+/* Contracted garment swing tag hanging from a short loop */
+.swing-tag {
+  position: relative;
+  border: none;
+  background: transparent;
+  padding: 0;
+  display: inline-flex;
+  align-items: center;
+  cursor: grab;
+  touch-action: none;
+}
+
+.swing-tag:active { cursor: grabbing; }
+.swing-tag.is-hidden-tag { opacity: 0; pointer-events: none; position: absolute; }
+.swing-tag-right { flex-direction: row-reverse; }
+
+.swing-tag-string {
+  width: 14px;
+  height: 2px;
+  background: var(--accent);
+  display: block;
+  flex-shrink: 0;
+}
+
+.swing-tag-body {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--s-8);
+  min-height: 44px;
+  padding: 0 var(--s-12);
+  background: var(--surface);
+  color: var(--ink);
+  border: 1px solid var(--accent);
+  border-radius: var(--r-control);
+  font-size: var(--text-13);
+  font-weight: 500;
+  white-space: nowrap;
+  box-shadow: var(--shadow-float);
+}
+
+.swing-tag-left .swing-tag-body {
+  border-radius: var(--r-photo) var(--r-control) var(--r-control) var(--r-photo);
+  clip-path: polygon(10px 0, 100% 0, 100% 100%, 10px 100%, 0 65%, 0 35%);
+  padding-left: var(--s-16);
+}
+
+.swing-tag-right .swing-tag-body {
+  border-radius: var(--r-control) var(--r-photo) var(--r-photo) var(--r-control);
+  clip-path: polygon(0 0, calc(100% - 10px) 0, 100% 35%, 100% 65%, calc(100% - 10px) 100%, 0 100%);
+  padding-right: var(--s-16);
+  flex-direction: row-reverse;
+}
+
+.swing-tag-hole {
+  width: 6px;
+  height: 6px;
+  border-radius: var(--r-full);
+  border: 1.5px solid var(--accent);
+  background: var(--bg);
+  flex-shrink: 0;
+}
+
+.swing-tag-text {
+  display: inline-block;
+}
+
+/* Expanded inward-facing half-circle dial with multi-stop OKLCH wash */
+.dial-arc-panel {
+  position: relative;
+  width: 244px;
+  height: 360px;
+  pointer-events: auto;
+}
+
+.dial-arc-panel.is-compact {
+  width: 204px;
+  height: 310px;
+}
+
+.dial-arc-disc {
+  position: absolute;
+  top: 50%;
+  transform: translateY(-50%);
+  width: 224px;
+  height: 380px;
+  border: 1px solid var(--line);
+  box-shadow: var(--shadow-float);
+  /* Eased multi-stop OKLCH silk-layer wash (no blurred blobs) */
+  background:
+    radial-gradient(
+      ellipse at 0% 50%,
+      var(--wash-b) 0%,
+      color-mix(in oklch, var(--wash-b) 62%, var(--wash-a)) 28%,
+      color-mix(in oklch, var(--wash-a) 72%, var(--surface)) 60%,
+      var(--surface) 100%
+    );
+}
+
+.dial-arc-panel.is-compact .dial-arc-disc {
+  width: 188px;
+  height: 320px;
+}
+
+.dial-disc-left {
+  left: 0;
+  border-left: none;
+  border-radius: 0 9999px 9999px 0;
+}
+
+.dial-disc-right {
+  right: 0;
+  border-right: none;
+  border-radius: 9999px 0 0 9999px;
+  background:
+    radial-gradient(
+      ellipse at 100% 50%,
+      var(--wash-b) 0%,
+      color-mix(in oklch, var(--wash-b) 62%, var(--wash-a)) 28%,
+      color-mix(in oklch, var(--wash-a) 72%, var(--surface)) 60%,
+      var(--surface) 100%
+    );
+}
+
+.dial-hub-anchor {
+  position: absolute;
+  top: 50%;
+  transform: translateY(-50%);
+  z-index: 5;
+}
+
+.dial-hub-left { left: 16px; }
+.dial-hub-right { right: 16px; }
+
+.dial-hub {
+  width: 44px;
+  height: 44px;
+  border-radius: var(--r-full);
+  border: 1px solid var(--ink);
+  background: var(--ink);
+  color: var(--bg);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  box-shadow: var(--shadow-float);
+  padding: 0;
+}
+
+.dial-hub.is-active {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: var(--accent-ink);
+}
+
+.dial-hub-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.dial-arc-item {
+  position: absolute;
+  top: calc(50% - 22px);
+  min-height: 44px;
+  padding: 0 var(--s-12);
+  border: 1px solid var(--line);
+  border-radius: var(--r-full);
+  background: var(--bg);
+  color: var(--ink);
+  display: inline-flex;
+  align-items: center;
+  gap: var(--s-8);
+  font-size: var(--text-13);
+  font-weight: 500;
+  white-space: nowrap;
+  z-index: 4;
+  box-shadow: var(--shadow-float);
+}
+
+.dial-item-left { left: -24px; }
+.dial-item-right { right: -24px; }
+
+.dial-arc-item.is-active {
   background: var(--ink);
   color: var(--bg);
   border-color: var(--ink);
 }
 
-.dial-mobile-add {
+.dial-item-label {
+  display: inline-block;
+}
+
+.dial-utility-row {
   position: absolute;
   bottom: -24px;
-  min-height: 44px;
-  padding: 0 var(--s-12);
+  display: flex;
+  align-items: center;
+  gap: var(--s-4);
+  z-index: 6;
+}
+
+.dial-util-left { left: var(--s-12); }
+.dial-util-right { right: var(--s-12); }
+
+.dial-util-btn {
+  min-height: 36px;
+  padding: 0 var(--s-8);
+  font-size: var(--text-13);
+  background: var(--surface);
+  border: 1px solid var(--line);
   border-radius: var(--r-full);
-  border: none;
+}
+
+.dial-util-btn.is-moving {
   background: var(--accent);
-  color: var(--bg);
+  color: var(--accent-ink);
+  border-color: var(--accent);
+}
+
+/* Embedded dial preview inside #motion-lab */
+.dial-embedded-wrap {
+  position: relative;
+  width: 280px;
+  height: 400px;
+  display: flex;
+  align-items: center;
+  overflow: hidden;
+  border: 1px solid var(--line);
+  border-radius: var(--r-sheet);
+  background: var(--bg);
+}
+
+.dial-mobile-scrim {
+  position: fixed;
+  inset: 0;
+  z-index: -1;
+  background: color-mix(in srgb, var(--ink) 26%, transparent);
+}
+
+/* Tile-only hover tint (hovering a tile never rethemes the page) */
+@media (hover: hover) and (pointer: fine) {
+  .garment-tile:hover .garment-tile-frame-tinted {
+    background: color-mix(in oklch, var(--tile-tint, var(--surface)) 14%, var(--surface));
+  }
+}
+
+/* Lab theme engine preview cards */
+.lab-theme-grid {
+  display: grid;
+  grid-template-columns: 1fr;
+  gap: var(--s-16);
+}
+
+@media (min-width: 960px) {
+  .lab-theme-grid {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+}
+
+.lab-theme-card {
+  border-radius: var(--r-sheet);
+  padding: var(--s-16);
+  display: flex;
+  flex-direction: column;
+  gap: var(--s-12);
+  border: 1px solid transparent;
+}
+
+.lab-theme-wash {
+  border-radius: var(--r-control);
+  padding: var(--s-12);
+  display: flex;
+  flex-direction: column;
+  gap: var(--s-4);
+}
+
+.lab-swatch-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--s-8);
+}
+
+.lab-swatch-chip {
   display: inline-flex;
   align-items: center;
   gap: var(--s-4);
   font-size: var(--text-13);
-  font-weight: 500;
-  box-shadow: var(--shadow-float);
 }
-
-.dial-arc-right .dial-mobile-add { right: 0; }
-.dial-arc-left .dial-mobile-add { left: 0; }
 
 /* Color Dial (reused half-circle selector inside Wardrobe) */
 .color-dial-wrap {
@@ -1055,7 +1237,15 @@
   width: 100%;
   aspect-ratio: 4 / 4.2;
   max-height: 580px;
-  background: var(--surface);
+  /* Soft eased multi-stop OKLCH wash (kobai no nioi layered silk inspiration, zero blurred blobs) */
+  background:
+    radial-gradient(
+      ellipse 88% 76% at 24% 20%,
+      var(--wash-b) 0%,
+      color-mix(in oklch, var(--wash-b) 60%, var(--wash-a)) 26%,
+      color-mix(in oklch, var(--wash-a) 75%, var(--surface)) 58%,
+      var(--surface) 100%
+    );
   border-radius: var(--r-sheet);
   overflow: hidden;
 }

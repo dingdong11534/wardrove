@@ -1,4 +1,64 @@
-/* Strict 7-token design system per wardrobe-ui-rules.md */
+/* Strict 7-token foundation + @property registered living theme tokens + Light/Dark/Night */
+
+@property --bg {
+  syntax: "<color>";
+  inherits: true;
+  initial-value: #FFFFFF;
+}
+
+@property --surface {
+  syntax: "<color>";
+  inherits: true;
+  initial-value: #F5F3F4;
+}
+
+@property --line {
+  syntax: "<color>";
+  inherits: true;
+  initial-value: #E3DFE1;
+}
+
+@property --control {
+  syntax: "<color>";
+  inherits: true;
+  initial-value: #8A8285;
+}
+
+@property --muted {
+  syntax: "<color>";
+  inherits: true;
+  initial-value: #665E62;
+}
+
+@property --ink {
+  syntax: "<color>";
+  inherits: true;
+  initial-value: #1C181A;
+}
+
+@property --accent {
+  syntax: "<color>";
+  inherits: true;
+  initial-value: #8A2432;
+}
+
+@property --accent-ink {
+  syntax: "<color>";
+  inherits: true;
+  initial-value: #FFFFFF;
+}
+
+@property --wash-a {
+  syntax: "<color>";
+  inherits: true;
+  initial-value: #FAF6F6;
+}
+
+@property --wash-b {
+  syntax: "<color>";
+  inherits: true;
+  initial-value: #F3E9EA;
+}
 
 :root {
   --bg: #FFFFFF;
@@ -8,6 +68,22 @@
   --muted: #665E62;
   --ink: #1C181A;
   --accent: #8A2432;
+  --accent-ink: #FFFFFF;
+  --wash-a: #FAF6F6;
+  --wash-b: #F3E9EA;
+
+  /* 600ms smooth interruptible crossfade on registered color tokens only (no transition:all) */
+  transition:
+    --bg 600ms cubic-bezier(0.23, 1, 0.32, 1),
+    --surface 600ms cubic-bezier(0.23, 1, 0.32, 1),
+    --line 600ms cubic-bezier(0.23, 1, 0.32, 1),
+    --control 600ms cubic-bezier(0.23, 1, 0.32, 1),
+    --muted 600ms cubic-bezier(0.23, 1, 0.32, 1),
+    --ink 600ms cubic-bezier(0.23, 1, 0.32, 1),
+    --accent 600ms cubic-bezier(0.23, 1, 0.32, 1),
+    --accent-ink 600ms cubic-bezier(0.23, 1, 0.32, 1),
+    --wash-a 600ms cubic-bezier(0.23, 1, 0.32, 1),
+    --wash-b 600ms cubic-bezier(0.23, 1, 0.32, 1);
 
   --font-family: "Schibsted Grotesk", system-ui, sans-serif;
 
@@ -51,8 +127,32 @@
   --muted: #ADA4A8;
   --ink: #F3F0F1;
   --accent: #EE929E;
+  --accent-ink: #1A0E10;
+  --wash-a: #1C1618;
+  --wash-b: #2A1E21;
 
   --shadow-float: 0 16px 40px color-mix(in srgb, var(--bg) 72%, transparent);
+}
+
+/* Night theme: deep, dim ink ground informed by colour_engine.py's ai/indigo hue */
+:root[data-theme="night"] {
+  --bg: #06090F;
+  --surface: #0F131D;
+  --line: #1F2638;
+  --control: #626E8A;
+  --muted: #8F9BB6;
+  --ink: #C5D0E6;
+  --accent: #8DAAE7;
+  --accent-ink: #070C17;
+  --wash-a: #090E19;
+  --wash-b: #161E34;
+
+  --shadow-float: 0 18px 44px color-mix(in srgb, var(--bg) 82%, transparent);
+}
+
+/* Snap tokens synchronously during a View Transition circle wipe so snapshots are crisp */
+:root[data-vt-switching="true"] {
+  transition: none;
 }
 
 /* Disable default crossfade so the circular View Transition wipe runs cleanly */
@@ -131,7 +231,7 @@ code,
 
 ::selection {
   background: var(--accent);
-  color: var(--bg);
+  color: var(--accent-ink);
 }
 
 .highlight-mark {
@@ -147,6 +247,20 @@ code,
 }
 
 @media (prefers-reduced-motion: reduce) {
+  :root {
+    transition:
+      --bg 150ms linear,
+      --surface 150ms linear,
+      --line 150ms linear,
+      --control 150ms linear,
+      --muted 150ms linear,
+      --ink 150ms linear,
+      --accent 150ms linear,
+      --accent-ink 150ms linear,
+      --wash-a 150ms linear,
+      --wash-b 150ms linear;
+  }
+
   *,
   *::before,
   *::after {

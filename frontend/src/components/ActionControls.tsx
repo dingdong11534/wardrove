@@ -9,14 +9,18 @@ import {
   useMotionScale,
 } from "../motion";
 import { CheckmarkDraw } from "./Shared";
+import { useMagnetic } from "./Magnetic";
 
 /**
  * Pressable button with spring scale to 0.96 on every tap/click.
+ * Primary buttons also carry subtle magnetic lean on desktop fine pointers (hit box stays stationary).
  */
 export const PressButton: React.FC<
   React.ButtonHTMLAttributes<HTMLButtonElement> & { variant?: "default" | "primary" | "ghost" | "surface" | "destructive" }
 > = ({ className = "", variant = "default", children, disabled, ...rest }) => {
   const scale = useMotionScale();
+  const isPrimary = variant === "primary";
+  const mag = useMagnetic(disabled || !isPrimary);
   const variantCls =
     variant === "primary"
       ? "btn-primary"
@@ -27,6 +31,24 @@ export const PressButton: React.FC<
       : variant === "destructive"
       ? "btn-destructive"
       : "";
+  if (isPrimary) {
+    return (
+      <div ref={mag.ref} className="magnetic-outer">
+        <motion.button
+          style={{ x: mag.x, y: mag.y }}
+          whileTap={disabled ? undefined : { scale: 0.96 }}
+          transition={scaleSpring(BASE_SPRINGS.press, scale)}
+          className={`btn ${variantCls} ${className}`.trim()}
+          disabled={disabled}
+          {...(rest as Record<string, unknown>)}
+        >
+          <motion.span className="magnetic-label" style={{ x: mag.labelX, y: mag.labelY }}>
+            {children}
+          </motion.span>
+        </motion.button>
+      </div>
+    );
+  }
   return (
     <motion.button
       whileTap={disabled ? undefined : { scale: 0.96 }}
@@ -65,6 +87,8 @@ export const ProgressButton: React.FC<{
   onClick,
 }) => {
   const scale = useMotionScale();
+  const isPrimary = variant === "primary";
+  const mag = useMagnetic(disabled || phase === "progress" || !isPrimary);
   const clamped = Math.max(0, Math.min(1, progress));
   const pct = Math.round(clamped * 100);
   const labelText =
@@ -74,12 +98,13 @@ export const ProgressButton: React.FC<{
       ? doneLabel
       : idleLabel;
 
-  return (
+  const btnEl = (
     <motion.button
       type={type}
+      style={isPrimary ? { x: mag.x, y: mag.y } : undefined}
       whileTap={disabled || phase === "progress" ? undefined : { scale: 0.96 }}
       transition={scaleSpring(BASE_SPRINGS.press, scale)}
-      className={`btn progress-morph-btn ${variant === "primary" ? "btn-primary" : ""}`}
+      className={`btn progress-morph-btn ${isPrimary ? "btn-primary" : ""}`}
       disabled={disabled || phase === "progress"}
       onClick={onClick}
       aria-live="polite"
@@ -97,12 +122,21 @@ export const ProgressButton: React.FC<{
         }}
         aria-hidden="true"
       />
-      <span className="progress-morph-label">
+      <motion.span className="progress-morph-label" style={isPrimary ? { x: mag.labelX, y: mag.labelY } : undefined}>
         {phase === "done" && <CheckmarkDraw size={24} strokeWidth={2.5} />}
         <span>{labelText}</span>
-      </span>
+      </motion.span>
     </motion.button>
   );
+
+  if (isPrimary) {
+    return (
+      <div ref={mag.ref} className="magnetic-outer">
+        {btnEl}
+      </div>
+    );
+  }
+  return btnEl;
 };
 
 /**

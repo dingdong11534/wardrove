@@ -5,12 +5,8 @@ import { CATEGORIES, FITS, GARMENT_STATES, OCCASIONS, PATTERNS, formatLabel } fr
 import type { Garment, GarmentState } from "../types";
 import { BASE_SPRINGS, scaleSpring, useMotionScale } from "../motion";
 import { CheckmarkDraw, SkeletonCrossfade, StateNotice } from "../components/Shared";
-import {
-  BottomSheet,
-  HoldToConfirmButton,
-  NumberOdometer,
-  ProgressButton,
-} from "../components/ActionControls";
+import { BottomSheet, HoldToConfirmButton, NumberOdometer, ProgressButton } from "../components/ActionControls";
+import { useLivingTheme } from "../theme/ThemeContext";
 
 interface Props {
   garmentId: string;
@@ -30,6 +26,7 @@ export const ItemDetailScreen: React.FC<Props> = ({
   notify,
 }) => {
   const scale = useMotionScale();
+  const { setActiveGarment, triggerSavedTheme } = useLivingTheme();
   const [garment, setGarment] = useState<Garment | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
@@ -59,6 +56,7 @@ export const ItemDetailScreen: React.FC<Props> = ({
       .then((g) => {
         if (cancelled) return;
         setGarment(g);
+        setActiveGarment(g);
         setName(g.name);
         setCategory(g.category);
         setColorMain(g.color_main);
@@ -78,8 +76,9 @@ export const ItemDetailScreen: React.FC<Props> = ({
       });
     return () => {
       cancelled = true;
+      setActiveGarment(null);
     };
-  }, [garmentId]);
+  }, [garmentId, setActiveGarment]);
 
   const handleSave = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -100,6 +99,7 @@ export const ItemDetailScreen: React.FC<Props> = ({
       });
       setGarment({ ...updated, outfits_using: garment.outfits_using });
       onUpdated(updated);
+      triggerSavedTheme([updated], undefined, updated.name);
       setSavePhase("done");
       notify(`Changes saved for ${updated.name}`);
       window.setTimeout(() => {
@@ -130,6 +130,7 @@ export const ItemDetailScreen: React.FC<Props> = ({
       const updated = await api.reprocessGarment(garment.id, preferOnnx);
       setGarment({ ...updated, outfits_using: garment.outfits_using });
       onUpdated(updated);
+      triggerSavedTheme([updated], undefined, updated.name);
       notify(`Background updated for ${updated.name}`);
     } catch (err) {
       notify(err instanceof Error ? err.message : "Could not retry background removal.");

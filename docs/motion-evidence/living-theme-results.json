@@ -1,0 +1,92 @@
+[
+  {
+    "name": "Migration resets legacy 'right' to 'left' default",
+    "ok": true,
+    "detail": "classes=\"dial-dock dial-side-left is-closed  \", tagText=\"Today\""
+  },
+  {
+    "name": "Today outfit rethemes page accent away from default #8A2432",
+    "ok": true,
+    "detail": "todayAccent=rgb(47, 87, 117)"
+  },
+  {
+    "name": "Magnetic primary button leans while hit box stays still",
+    "ok": true,
+    "detail": "before=none, after=matrix(1, 0, 0, 1, 7.48953, 0), hitStationary=true"
+  },
+  {
+    "name": "Swing tag unfolds into half-circle arc on hover",
+    "ok": true,
+    "detail": "open=true"
+  },
+  {
+    "name": "Dial folds back after 300ms pointer leave",
+    "ok": true,
+    "detail": "closed=true"
+  },
+  {
+    "name": "Dial dragged to right edge and snapped",
+    "ok": true,
+    "detail": "classes=\"dial-dock dial-side-right is-closed  \""
+  },
+  {
+    "name": "Dial edge position persisted after reload (desktop)",
+    "ok": true,
+    "detail": "classes=\"dial-dock dial-side-right is-closed  \""
+  },
+  {
+    "name": "Theme arc switches Light -> Dark -> Night",
+    "ok": true,
+    "detail": "light=rgb(250, 253, 255), dark=rgb(16, 19, 21), night=rgb(7, 9, 13)"
+  },
+  {
+    "name": "Night theme persisted after reload",
+    "ok": true,
+    "detail": "theme=night, bg=rgb(7, 9, 13)"
+  },
+  {
+    "name": "Hovering a wardrobe tile does not retheme page",
+    "ok": true,
+    "detail": "before=rgb(138, 36, 50), after=rgb(138, 36, 50)"
+  },
+  {
+    "name": "Living theme applies garment/hex color and reverts smoothly",
+    "ok": true,
+    "detail": "base=rgb(138, 36, 50), applied=rgb(136, 53, 19), reverted=rgb(138, 36, 50)"
+  },
+  {
+    "name": "Desktop zero horizontal overflow",
+    "ok": true,
+    "detail": "ok=true"
+  },
+  {
+    "name": "Desktop zero console/page errors",
+    "ok": true,
+    "detail": "[]"
+  },
+  {
+    "name": "Phone default dial is left-edge swing tag",
+    "ok": true,
+    "detail": "classes=\"dial-dock dial-side-left is-closed  \""
+  },
+  {
+    "name": "Phone tap opens inward half-circle arc",
+    "ok": true,
+    "detail": "open=true"
+  },
+  {
+    "name": "Phone dragged dial persisted on right edge after reload",
+    "ok": true,
+    "detail": "classes=\"dial-dock dial-side-right is-closed  \""
+  },
+  {
+    "name": "Phone 390px zero horizontal overflow",
+    "ok": true,
+    "detail": "ok=true"
+  },
+  {
+    "name": "Phone zero console/page errors",
+    "ok": true,
+    "detail": "[]"
+  }
+]

@@ -33,11 +33,13 @@ import { WardrobeRail } from "../components/WardrobeRail";
 import { OutfitMixer } from "../components/OutfitMixer";
 import { FlatLayHero } from "../components/FlatLayHero";
 import { WeekLookLine } from "../components/WeekLookLine";
+import { deriveThemeFromColors, garmentToColorInputs, type AppThemeMode } from "../theme/engine";
+import { useLivingTheme } from "../theme/ThemeContext";
 
 interface Props {
   garments: Garment[];
-  onThemeChange: (next: "light" | "dark", origin?: { x: number; y: number }) => void;
-  theme: "light" | "dark";
+  onThemeChange: (next: AppThemeMode, origin?: { x: number; y: number }) => void;
+  theme: AppThemeMode;
   onExit: () => void;
 }
 
@@ -46,8 +48,12 @@ interface Props {
  * with replay buttons and a "Slow 4x" toggle. Uses the exact same components as the app.
  */
 export const MotionLabScreen: React.FC<Props> = ({ garments, onThemeChange, theme, onExit }) => {
+  const { setActiveColors, activeLabel } = useLivingTheme();
   const [slow4x, setSlow4x] = useState(false);
   const scale = slow4x ? 4 : 1;
+  const [labColorHex, setLabColorHex] = useState("#2A3A68");
+  const [labStrength, setLabStrength] = useState(0.75);
+  const [labGarmentId, setLabGarmentId] = useState<string>("");
 
   // Individual replay states
   const [progPhase, setProgPhase] = useState<"idle" | "progress" | "done">("idle");
@@ -180,6 +186,159 @@ export const MotionLabScreen: React.FC<Props> = ({ garments, onThemeChange, them
             <button type="button" className="btn" onClick={onExit}>
               Back to app
             </button>
+          </div>
+        </div>
+
+        {/* Theme Engine Lab Panel: pick any garment or color and inspect Light / Dark / Night */}
+        <div className="stack-16" aria-labelledby="lab-theme-heading">
+          <div className="row-between">
+            <div className="stack-4">
+              <h2 id="lab-theme-heading" className="h-section">Living theme engine (OKLCH)</h2>
+              <p className="text-small text-muted">
+                Pick any garment or color hex to inspect Light, Dark, and Night side by side. Tone labels are PCCS-inspired approximations (not official JCRI chips or Wada palettes). Active page source: <strong>{activeLabel}</strong>
+              </p>
+            </div>
+            <div className="row-8">
+              <button
+                type="button"
+                className="btn"
+                onClick={() => setActiveColors([{ hex: labColorHex, share: 1 }], `Lab ${labColorHex}`)}
+              >
+                Apply to page
+              </button>
+              <button
+                type="button"
+                className="btn btn-ghost"
+                onClick={() => setActiveColors(null)}
+              >
+                Revert page
+              </button>
+            </div>
+          </div>
+
+          <div className="row-12">
+            <label className="row-8 text-small" htmlFor="lab-garment-select">
+              <span>Garment:</span>
+              <select
+                id="lab-garment-select"
+                className="select"
+                style={{ width: "auto", minWidth: 190 }}
+                value={labGarmentId}
+                onChange={(e) => {
+                  const id = e.target.value;
+                  setLabGarmentId(id);
+                  const found = garments.find((g) => g.id === id);
+                  if (found) {
+                    const inp = garmentToColorInputs([found]);
+                    if (inp[0]?.hex) setLabColorHex(inp[0].hex);
+                  }
+                }}
+              >
+                <option value="">Custom color</option>
+                {garments.map((g) => (
+                  <option key={g.id} value={g.id}>
+                    {g.name} ({g.color_main})
+                  </option>
+                ))}
+              </select>
+            </label>
+
+            <label className="row-8 text-small" htmlFor="lab-color-input">
+              <span>Hex:</span>
+              <input
+                id="lab-color-input"
+                type="color"
+                value={labColorHex}
+                onChange={(e) => {
+                  setLabGarmentId("");
+                  setLabColorHex(e.target.value);
+                }}
+                style={{ width: 44, height: 36, padding: 2, borderRadius: 8, border: "1px solid var(--control)", background: "var(--surface)" }}
+              />
+              <span className="mono-id">{labColorHex.toUpperCase()}</span>
+            </label>
+
+            <label className="row-8 text-small" htmlFor="lab-strength-range">
+              <span>Strength {Math.round(labStrength * 100)}%</span>
+              <input
+                id="lab-strength-range"
+                type="range"
+                min={0}
+                max={100}
+                step={5}
+                value={Math.round(labStrength * 100)}
+                onChange={(e) => setLabStrength(Number(e.target.value) / 100)}
+              />
+            </label>
+          </div>
+
+          <div className="lab-theme-grid">
+            {(["light", "dark", "night"] as const).map((m) => {
+              const found = garments.find((g) => g.id === labGarmentId);
+              const inputs = found
+                ? garmentToColorInputs([found])
+                : [{ hex: labColorHex, share: 1 }];
+              const t = deriveThemeFromColors(inputs, m, labStrength);
+              return (
+                <div
+                  key={m}
+                  className="lab-theme-card"
+                  style={{
+                    background: t.bg,
+                    color: t.ink,
+                    borderColor: t.line,
+                  }}
+                >
+                  <div className="row-between">
+                    <strong style={{ fontSize: 17, textTransform: "capitalize" }}>{m}</strong>
+                    <span style={{ color: t.muted, fontSize: 13 }}>{t.toneLabel}</span>
+                  </div>
+                  <div
+                    className="lab-theme-wash"
+                    style={{
+                      background: `radial-gradient(ellipse at 18% 20%, ${t.washB} 0%, ${t.washA} 55%, ${t.surface} 100%)`,
+                      border: `1px solid ${t.control}`,
+                    }}
+                  >
+                    <span style={{ color: t.ink, fontWeight: 500 }}>Wash preview</span>
+                    <span style={{ color: t.muted, fontSize: 13 }}>
+                      Text {t.contrasts.inkOnBg}:1 / Muted {t.contrasts.mutedOnBg}:1 / Control {t.contrasts.controlOnBg}:1
+                    </span>
+                  </div>
+                  <div className="lab-swatch-row">
+                    {[
+                      ["bg", t.bg],
+                      ["surface", t.surface],
+                      ["line", t.line],
+                      ["accent", t.accent],
+                    ].map(([k, hx]) => (
+                      <span key={k} className="lab-swatch-chip" style={{ color: t.muted }}>
+                        <span
+                          className="swatch-circle"
+                          style={{ background: hx, borderColor: t.control }}
+                        />
+                        <span className="mono-id">{k} {hx}</span>
+                      </span>
+                    ))}
+                  </div>
+                  <button
+                    type="button"
+                    className="btn"
+                    style={{
+                      background: t.accent,
+                      borderColor: t.accent,
+                      color: t.accentInk,
+                    }}
+                    onClick={(e) => {
+                      const r = e.currentTarget.getBoundingClientRect();
+                      onThemeChange(m, { x: r.left + r.width / 2, y: r.top + r.height / 2 });
+                    }}
+                  >
+                    Switch to {m}
+                  </button>
+                </div>
+              );
+            })}
           </div>
         </div>
 
@@ -478,7 +637,13 @@ export const MotionLabScreen: React.FC<Props> = ({ garments, onThemeChange, them
         <div className="stack-24">
           <h2 className="h-section">Creative layout prototypes</h2>
           <div className="row-12" style={{ alignItems: "flex-start" }}>
-            <DialNav activeScreen={dialScreen} dialSide="left" onNavigate={setDialScreen} embedded />
+            <DialNav
+              activeScreen={dialScreen}
+              dialPos={{ side: "left", yRatio: 0.5 }}
+              onDialPosChange={() => {}}
+              onNavigate={setDialScreen}
+              embedded
+            />
             <div className="stack-12">
               <p className="text-body">Active dial screen: <strong>{dialScreen}</strong></p>
               <ColorDial colors={colorOptions} activeColor={dialColor} onChange={setDialColor} />

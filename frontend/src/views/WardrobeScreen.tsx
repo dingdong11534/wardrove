@@ -22,7 +22,7 @@ interface Props {
   error: string;
   isOffline: boolean;
   onRetry: () => void;
-  onOpenItem: (g: Garment) => void;
+  onOpenItem: (g: Garment, origin?: { x: number; y: number }) => void;
   onOpenAdd: () => void;
   onOpenBuilder: () => void;
   onToggleWash: (g: Garment) => void;
@@ -325,12 +325,20 @@ export const WardrobeScreen: React.FC<Props> = ({
                       ease: ENTER_EASE,
                     }}
                     className="garment-tile"
+                    style={
+                      g.color_main_hex
+                        ? ({ "--tile-tint": g.color_main_hex } as React.CSSProperties)
+                        : undefined
+                    }
                   >
                     <div style={{ position: "relative" }}>
                       <button
                         type="button"
-                        className="garment-photo-frame"
-                        onClick={() => onOpenItem(g)}
+                        className="garment-photo-frame garment-tile-frame-tinted"
+                        onClick={(e) => {
+                          const r = e.currentTarget.getBoundingClientRect();
+                          onOpenItem(g, { x: r.left + r.width / 2, y: r.top + r.height / 2 });
+                        }}
                         aria-label={`Open ${g.name}`}
                       >
                         {imgUrl ? (
