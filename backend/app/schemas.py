@@ -204,7 +204,7 @@ class UserProfileIn(BaseModel):
     comfort_requirements: list[str] = Field(default_factory=list)
     disliked_combinations: list[DislikedCombo] = Field(default_factory=list)
     lifestyle_notes: str = Field(default="", max_length=1000)
-    theme: Literal["light", "dark", "system"] = "light"
+    theme: Literal["light", "dark", "night", "system"] = "light"
 
 
 class UserProfileOut(UserProfileIn):

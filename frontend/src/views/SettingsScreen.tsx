@@ -4,6 +4,9 @@ import type { ErasePreview, EraseSelection, ThemeMode, UserProfile } from "../ty
 import type { DialSide } from "../components/DialNav";
 import type { AppThemeMode } from "../theme/engine";
 import { useLivingTheme } from "../theme/ThemeContext";
+import { useMotionLevel } from "../context/MotionContext";
+import { useAuth } from "../context/AuthContext";
+import { ApiKeysPanel } from "../components/ApiKeysPanel";
 import { StateNotice } from "../components/Shared";
 import {
   BottomSheet,
@@ -53,6 +56,14 @@ export const SettingsScreen: React.FC<Props> = ({
     setStrength,
     setComposition,
   } = useLivingTheme();
+  const { motionLevel, effectiveLevel, tier, autoDegraded, degradeReason, setMotionLevel, restoreEffects } = useMotionLevel();
+  const { user, logout, upgradeGuest, changePassword, deleteAccount, refreshMe } = useAuth();
+  const [curPw, setCurPw] = useState("");
+  const [newPw, setNewPw] = useState("");
+  const [upgEmail, setUpgEmail] = useState("");
+  const [upgPw, setUpgPw] = useState("");
+  const [upgName, setUpgName] = useState("");
+  const [deleteAcctConfirm, setDeleteAcctConfirm] = useState(false);
   const [profile, setProfile] = useState<UserProfile | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
@@ -191,6 +202,138 @@ export const SettingsScreen: React.FC<Props> = ({
       <h1 id="settings-heading" className="h-screen">
         Settings
       </h1>
+
+      {/* Account section */}
+      {user && (
+        <div className="settings-section stack-12">
+          <div className="row-between">
+            <div className="row-12">
+              {user.avatar_url ? (
+                <img src={user.avatar_url} alt="Profile photo" style={{ width: 48, height: 48, borderRadius: 9999, objectFit: "cover" }} />
+              ) : (
+                <div className="avatar-fallback" aria-hidden="true">{(user.display_name || user.email).slice(0, 1).toUpperCase()}</div>
+              )}
+              <div className="stack-4">
+                <h2 className="h-section">{user.display_name || "Your account"}</h2>
+                <p className="text-small text-muted">{user.is_guest ? "Temporary guest session (40 sample pieces)" : user.email}</p>
+              </div>
+            </div>
+            <div className="row-8">
+              <label className="btn" style={{ minHeight: 38, fontSize: 13 }}>
+                Profile photo
+                <input
+                  type="file"
+                  accept=".jpg,.jpeg,.png,.webp,.gif,.bmp,.tiff,.tif,.heic,.heif,.avif,image/jpeg,image/png,image/webp,image/gif,image/bmp,image/tiff,image/heic,image/heif,image/avif"
+                  hidden
+                  onChange={(e) => {
+                    const f = e.target.files?.[0];
+                    if (!f) return;
+                    void api.uploadProfilePhoto(f).then(() => {
+                      notify("Profile photo updated (location stripped)");
+                      void refreshMe();
+                    }).catch((err) => notify(err instanceof Error ? err.message : "Could not upload photo."));
+                    e.target.value = "";
+                  }}
+                />
+              </label>
+              <button type="button" className="btn" onClick={() => void logout()}>Log out</button>
+            </div>
+          </div>
+
+          {user.is_guest ? (
+            <form
+              className="stack-8"
+              onSubmit={(e) => {
+                e.preventDefault();
+                void upgradeGuest(upgEmail, upgPw, upgName)
+                  .then(() => {
+                    setUpgEmail(""); setUpgPw(""); setUpgName("");
+                    notify("Guest upgraded to a full account");
+                  })
+                  .catch((err) => notify(err instanceof Error ? err.message : "Upgrade failed."));
+              }}
+            >
+              <h3 className="h-sub">Keep this wardrobe — upgrade to an account</h3>
+              <div className="two-col">
+                <input className="input" type="text" placeholder="Display name" value={upgName} onChange={(e) => setUpgName(e.target.value)} />
+                <input className="input" type="email" required placeholder="Email" value={upgEmail} onChange={(e) => setUpgEmail(e.target.value)} />
+              </div>
+              <div className="row-8">
+                <input className="input" type="password" required minLength={8} placeholder="Password (8+ chars)" value={upgPw} onChange={(e) => setUpgPw(e.target.value)} />
+                <button type="submit" className="btn btn-primary">Upgrade account</button>
+              </div>
+            </form>
+          ) : (
+            <form
+              className="stack-8"
+              onSubmit={(e) => {
+                e.preventDefault();
+                void changePassword(curPw, newPw)
+                  .then(() => { setCurPw(""); setNewPw(""); notify("Password changed"); })
+                  .catch((err) => notify(err instanceof Error ? err.message : "Could not change password."));
+              }}
+            >
+              <h3 className="h-sub">Change password</h3>
+              <div className="two-col">
+                <input className="input" type="password" required placeholder="Current password" value={curPw} onChange={(e) => setCurPw(e.target.value)} />
+                <input className="input" type="password" required minLength={8} placeholder="New password (8+ chars)" value={newPw} onChange={(e) => setNewPw(e.target.value)} />
+              </div>
+              <div className="row-8">
+                <button type="submit" className="btn">Update password</button>
+                <button type="button" className="btn btn-destructive" onClick={() => setDeleteAcctConfirm(true)}>Delete account</button>
+              </div>
+            </form>
+          )}
+
+          {deleteAcctConfirm && (
+            <div className="diary-card stack-8">
+              <p className="text-small text-accent">This permanently deletes your account, items, photos, diary, chats, and encrypted API keys. Cannot be undone.</p>
+              <div className="row-8">
+                <button type="button" className="btn btn-destructive" onClick={() => void deleteAccount().then(() => notify("Account deleted"))}>Confirm delete account</button>
+                <button type="button" className="btn" onClick={() => setDeleteAcctConfirm(false)}>Cancel</button>
+              </div>
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* Motion and color (0–100) */}
+      <div className="settings-section stack-12">
+        <div className="row-between">
+          <div className="stack-4">
+            <h2 className="h-section">Motion and color</h2>
+            <p className="text-small text-muted">
+              0 stops all animations, timers, and color shifts. 1–33 uses short fades. 34–66 adds interactions and color themes. 67–100 enables living shapes, 60s texture crossfades, and blur.
+            </p>
+          </div>
+          <span className="h-sub tabular-num">{effectiveLevel} / 100 ({tier})</span>
+        </div>
+        <input
+          type="range"
+          min={0}
+          max={100}
+          step={1}
+          value={motionLevel}
+          aria-label="Motion and color intensity"
+          onChange={(e) => {
+            const val = Number(e.target.value);
+            setMotionLevel(val);
+            if (!isOffline) void api.updateUiPrefs({ motion_level: val }).catch(() => {});
+          }}
+        />
+        {autoDegraded && (
+          <div className="row-between">
+            <span className="text-small text-accent">{degradeReason}</span>
+            <button type="button" className="btn" onClick={restoreEffects}>Restore effects</button>
+          </div>
+        )}
+      </div>
+
+      {/* AI provider keys */}
+      <div className="settings-section stack-12">
+        <h2 className="h-section">AI stylist API keys</h2>
+        <ApiKeysPanel isGuest={Boolean(user?.is_guest)} notify={notify} />
+      </div>
 
       <div className="settings-section">
         <div className="row-between">

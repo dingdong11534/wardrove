@@ -2188,3 +2188,342 @@
   font-size: var(--text-15);
   font-weight: 500;
 }
+
+/* =========================================================================
+   v2 Phases 1–5: Motion quick control, Textures, Login rail, Decision hub,
+   Wear diary, Stylist translucent chat (opaque >= 4.5:1 bubbles), Hand rating
+   ========================================================================= */
+.top-corner-controls {
+  position: fixed;
+  top: max(var(--s-16), env(safe-area-inset-top));
+  right: max(var(--s-16), env(safe-area-inset-right));
+  z-index: 65;
+  display: flex;
+  align-items: center;
+  gap: var(--s-8);
+}
+
+/* Move ThemeArcButton inside top-corner-controls cleanly without overlapping */
+.top-corner-controls .theme-arc-anchor {
+  position: relative;
+  top: auto;
+  right: auto;
+}
+
+.motion-quick-anchor {
+  position: relative;
+}
+
+.motion-quick-trigger {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 44px;
+  padding: 0 var(--s-12);
+  border-radius: var(--r-full);
+  border: 1px solid var(--control);
+  background: var(--surface-glass);
+  color: var(--ink);
+  font-size: var(--text-13);
+  font-weight: 500;
+}
+
+.motion-quick-popover {
+  position: absolute;
+  top: 52px;
+  right: 0;
+  width: 260px;
+  padding: var(--s-16);
+  border-radius: var(--r-sheet);
+  box-shadow: var(--shadow-float);
+  display: flex;
+  flex-direction: column;
+  gap: var(--s-8);
+  z-index: 80;
+}
+
+.canvas-texture-stack {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  color: var(--ink);
+}
+
+.canvas-texture-layer {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+}
+
+/* Login shell + slow clothing rail */
+.login-shell {
+  min-height: 100svh;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: var(--s-24) var(--s-16);
+  position: relative;
+  overflow: hidden;
+}
+
+.login-rail-backdrop {
+  position: fixed;
+  top: 12%;
+  left: 0;
+  right: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  pointer-events: none;
+  opacity: 0.42;
+  z-index: 0;
+}
+
+.login-rail-bar {
+  width: min(920px, 92vw);
+  height: 2px;
+  background: var(--control);
+}
+
+.login-rail-items {
+  display: flex;
+  gap: var(--s-24);
+  justify-content: center;
+  margin-top: -1px;
+  flex-wrap: nowrap;
+}
+
+.login-rail-hanger {
+  width: 96px;
+  border-radius: var(--r-photo) var(--r-photo) var(--r-sheet) var(--r-sheet);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: flex-end;
+  padding-bottom: var(--s-12);
+  transform-origin: top center;
+  border: 1px solid var(--line);
+}
+
+.login-rail-hook {
+  width: 2px;
+  height: 16px;
+  background: var(--control);
+  margin-bottom: auto;
+  margin-top: -16px;
+}
+
+.login-rail-label {
+  font-size: var(--text-13);
+  color: var(--ink);
+  opacity: 0.72;
+}
+
+.login-card {
+  position: relative;
+  z-index: 2;
+  width: min(440px, 100%);
+  padding: var(--s-32);
+  border-radius: var(--r-sheet);
+  box-shadow: var(--shadow-float);
+  display: flex;
+  flex-direction: column;
+  gap: var(--s-16);
+}
+
+.avatar-fallback {
+  width: 48px;
+  height: 48px;
+  border-radius: var(--r-full);
+  background: var(--accent);
+  color: var(--accent-ink);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-weight: 700;
+  font-size: var(--text-17);
+}
+
+.two-col {
+  display: grid;
+  grid-template-columns: 1fr;
+  gap: var(--s-12);
+}
+
+@media (min-width: 680px) {
+  .two-col {
+    grid-template-columns: 1fr 1fr;
+  }
+}
+
+.notice-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--s-12);
+  padding: var(--s-12);
+  border-radius: var(--r-control);
+  background: var(--surface);
+  border: 1px solid var(--accent);
+  font-size: var(--text-13);
+}
+
+/* Today Decision Hub entryways */
+.decision-entries {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(175px, 1fr));
+  gap: var(--s-12);
+}
+
+.decision-entry {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: var(--s-4);
+  padding: var(--s-12) var(--s-16);
+  border-radius: var(--r-control);
+  text-align: left;
+  cursor: pointer;
+}
+
+.decision-entry:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+/* Hand tray deterministic engine rating strip */
+.hand-rating-strip {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s-4);
+  padding: var(--s-8) var(--s-12);
+  border-radius: var(--r-control);
+  background: var(--bg);
+  border: 1px solid var(--line);
+}
+
+/* Wear diary & Calendar */
+.diary-card {
+  padding: var(--s-16);
+  border-radius: var(--r-control);
+  border: 1px solid var(--line);
+  background: var(--surface);
+}
+
+.diary-photo {
+  width: 100%;
+  max-width: 280px;
+  aspect-ratio: 4 / 5;
+  object-fit: cover;
+  border-radius: var(--r-photo);
+}
+
+.diary-calendar-grid {
+  display: grid;
+  grid-template-columns: repeat(7, minmax(0, 1fr));
+  gap: var(--s-8);
+}
+
+.diary-cal-cell {
+  min-height: 76px;
+  padding: var(--s-8);
+  border-radius: var(--r-control);
+  border: 1px solid var(--line);
+  background: var(--bg);
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: var(--s-4);
+  text-align: left;
+}
+
+.diary-cal-cell.has-entry {
+  border-color: var(--accent);
+  background: var(--surface);
+}
+
+/* Stylist translucent panel with OPAQUE readable bubbles (>= 4.5:1) */
+.stylist-panel {
+  border-radius: var(--r-sheet);
+  display: flex;
+  flex-direction: column;
+  min-height: 500px;
+  max-height: 72svh;
+  overflow: hidden;
+  box-shadow: var(--shadow-float);
+}
+
+.stylist-messages {
+  flex: 1;
+  overflow-y: auto;
+  padding: var(--s-16);
+  display: flex;
+  flex-direction: column;
+  gap: var(--s-12);
+}
+
+.chat-row {
+  display: flex;
+}
+.chat-row-user { justify-content: flex-end; }
+.chat-row-assistant { justify-content: flex-start; }
+
+.chat-bubble {
+  max-width: min(82%, 580px);
+  padding: var(--s-12) var(--s-16);
+  border-radius: var(--r-sheet);
+  /* Explicitly OPAQUE so contrast always meets >= 4.5:1 regardless of canvas shapes */
+}
+
+.chat-bubble-user {
+  background: var(--ink);
+  color: var(--bg);
+}
+
+.chat-bubble-assistant {
+  background: var(--surface);
+  color: var(--ink);
+  border: 1px solid var(--line);
+}
+
+.chat-outfits {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s-8);
+  margin-top: var(--s-12);
+}
+
+.chat-outfit-card {
+  padding: var(--s-12);
+  border-radius: var(--r-control);
+  background: var(--bg);
+  color: var(--ink);
+  border: 1px solid var(--line);
+}
+
+.intent-strip {
+  padding: var(--s-8) var(--s-16);
+  border-top: 1px solid var(--line);
+  background: var(--surface);
+}
+
+.stylist-composer {
+  display: flex;
+  align-items: center;
+  gap: var(--s-8);
+  padding: var(--s-12);
+  border-top: 1px solid var(--line);
+  background: var(--bg);
+}
+
+.modal-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 120;
+  background: color-mix(in srgb, var(--ink) 52%, transparent);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: var(--s-16);
+}

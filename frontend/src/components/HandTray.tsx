@@ -1,7 +1,8 @@
-import React, { useState } from "react";
+import React, { useEffect, useState } from "react";
 import { AnimatePresence, motion } from "motion/react";
 import { X } from "lucide-react";
 import { api } from "../api";
+import type { OutfitRatingResponse } from "../types";
 import { formatLabel } from "../constants";
 import type { DialSide } from "./DialNav";
 import { useHand } from "../context/HandContext";
@@ -99,12 +100,33 @@ export const FlyingGarmentLayer: React.FC = () => {
  * - Tap a piece (or press Enter, or drag it outward > 56px) to remove it.
  */
 export const HandTray: React.FC<Props> = ({ dialSide, onOutfitChanged, notify }) => {
-  const { items, isSetComplete, trayRef, removeItem, clearHand } = useHand();
+  const { items, isSetComplete, trayRef, pickItem, removeItem, clearHand } = useHand();
   const { triggerSavedTheme } = useLivingTheme();
   const scale = useMotionScale();
   const reduced = useReducedMotionPref();
   const [expanded, setExpanded] = useState(false);
   const [saving, setSaving] = useState<"idle" | "saving" | "saved" | "worn">("idle");
+  const [rating, setRating] = useState<OutfitRatingResponse | null>(null);
+
+  const idsKey = items.map((g) => g.id).sort().join("|");
+  useEffect(() => {
+    if (!isSetComplete || items.length < 2) {
+      setRating(null);
+      return;
+    }
+    let cancelled = false;
+    api
+      .rateOutfit(items.map((g) => g.id), { occasion: "casual", weather: "clear" })
+      .then((res) => {
+        if (!cancelled) setRating(res);
+      })
+      .catch(() => {
+        if (!cancelled) setRating(null);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [isSetComplete, idsKey]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // Desktop: always park tray opposite the dial edge so they NEVER overlap
   const traySideClass = dialSide === "right" ? "tray-left" : "tray-right";
@@ -256,6 +278,32 @@ export const HandTray: React.FC<Props> = ({ dialSide, onOutfitChanged, notify })
               );
             })}
           </AnimatePresence>
+        </div>
+      )}
+
+      {isSetComplete && rating && (
+        <div className="hand-rating-strip">
+          <div className="row-between">
+            <span className="text-small" style={{ fontWeight: 500 }}>Engine rating</span>
+            <span className="text-small tabular-num" style={{ fontWeight: 700 }}>{rating.score_total.toFixed(0)} / 100</span>
+          </div>
+          {rating.reasons[0] && <p className="text-small text-muted">{rating.reasons[2] || rating.reasons[0]}</p>}
+          {rating.compromises[0] && <p className="text-small text-accent">{rating.compromises[0]}</p>}
+          {rating.swaps[0] && (
+            <button
+              type="button"
+              className="btn btn-ghost hand-tray-mini-btn"
+              onClick={() => {
+                const sw = rating.swaps[0];
+                void api.getGarment(sw.with_id).then((g) => {
+                  pickItem(g);
+                  notify(`Swapped ${sw.replace_name} for ${sw.with_name}`);
+                });
+              }}
+            >
+              Swap {rating.swaps[0].replace_name} for {rating.swaps[0].with_name} (+{rating.swaps[0].score_delta.toFixed(0)})
+            </button>
+          )}
         </div>
       )}
 

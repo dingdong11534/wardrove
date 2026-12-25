@@ -1,4 +1,4 @@
-/* @property registered living theme tokens + 800ms shape & background blend + Light/Dark/Night */
+/* @property registered living theme tokens + 800ms shape & background blend + Light/Dark/Night + Translucent surfaces */
 
 @property --bg { syntax: "<color>"; inherits: true; initial-value: #FAFAFB; }
 @property --surface { syntax: "<color>"; inherits: true; initial-value: #F2F1F3; }
@@ -33,23 +33,11 @@
   --shape-4: #E4E8F0;
   --shape-5: #E7CDD1;
 
-  /* 800ms smooth interruptible crossfade on registered color tokens only */
-  transition:
-    --bg 800ms cubic-bezier(0.23, 1, 0.32, 1),
-    --surface 800ms cubic-bezier(0.23, 1, 0.32, 1),
-    --line 800ms cubic-bezier(0.23, 1, 0.32, 1),
-    --control 800ms cubic-bezier(0.23, 1, 0.32, 1),
-    --muted 800ms cubic-bezier(0.23, 1, 0.32, 1),
-    --ink 800ms cubic-bezier(0.23, 1, 0.32, 1),
-    --accent 800ms cubic-bezier(0.23, 1, 0.32, 1),
-    --accent-ink 800ms cubic-bezier(0.23, 1, 0.32, 1),
-    --wash-a 800ms cubic-bezier(0.23, 1, 0.32, 1),
-    --wash-b 800ms cubic-bezier(0.23, 1, 0.32, 1),
-    --shape-1 800ms cubic-bezier(0.23, 1, 0.32, 1),
-    --shape-2 800ms cubic-bezier(0.23, 1, 0.32, 1),
-    --shape-3 800ms cubic-bezier(0.23, 1, 0.32, 1),
-    --shape-4 800ms cubic-bezier(0.23, 1, 0.32, 1),
-    --shape-5 800ms cubic-bezier(0.23, 1, 0.32, 1);
+  /* Translucent surfaces: keep text, photos & chat bubbles solid & >= 4.5:1 */
+  --surface-glass: color-mix(in srgb, var(--surface) 78%, transparent);
+  --surface-panel: color-mix(in srgb, var(--bg) 72%, transparent);
+  --surface-solid: var(--surface);
+  --bg-solid: var(--bg);
 
   --font-family: "Schibsted Grotesk", system-ui, sans-serif;
 
@@ -83,6 +71,44 @@
 
   /* Floating-only shadow derived strictly from --ink */
   --shadow-float: 0 12px 32px color-mix(in srgb, var(--ink) 14%, transparent);
+}
+
+/* Color crossfades run ONLY at interactive (34–66) and full (67–100) tiers! */
+:root[data-motion-tier="interactive"],
+:root[data-motion-tier="full"] {
+  transition:
+    --bg 650ms cubic-bezier(0.23, 1, 0.32, 1),
+    --surface 650ms cubic-bezier(0.23, 1, 0.32, 1),
+    --line 650ms cubic-bezier(0.23, 1, 0.32, 1),
+    --control 650ms cubic-bezier(0.23, 1, 0.32, 1),
+    --muted 650ms cubic-bezier(0.23, 1, 0.32, 1),
+    --ink 650ms cubic-bezier(0.23, 1, 0.32, 1),
+    --accent 650ms cubic-bezier(0.23, 1, 0.32, 1),
+    --accent-ink 650ms cubic-bezier(0.23, 1, 0.32, 1),
+    --wash-a 650ms cubic-bezier(0.23, 1, 0.32, 1),
+    --wash-b 650ms cubic-bezier(0.23, 1, 0.32, 1),
+    --shape-1 650ms cubic-bezier(0.23, 1, 0.32, 1),
+    --shape-2 650ms cubic-bezier(0.23, 1, 0.32, 1),
+    --shape-3 650ms cubic-bezier(0.23, 1, 0.32, 1),
+    --shape-4 650ms cubic-bezier(0.23, 1, 0.32, 1),
+    --shape-5 650ms cubic-bezier(0.23, 1, 0.32, 1);
+}
+
+/* Backdrop blur is strictly gated behind slider > 66 AND no auto frame-drop degrade */
+.glass-surface {
+  background: var(--surface-glass);
+  border: 1px solid color-mix(in srgb, var(--line) 85%, transparent);
+}
+
+.glass-panel {
+  background: var(--surface-panel);
+  border: 1px solid color-mix(in srgb, var(--line) 80%, transparent);
+}
+
+:root[data-blur-enabled="true"] .glass-surface,
+:root[data-blur-enabled="true"] .glass-panel {
+  backdrop-filter: blur(12px) saturate(1.1);
+  -webkit-backdrop-filter: blur(12px) saturate(1.1);
 }
 
 :root[data-theme="dark"] {
@@ -127,6 +153,16 @@
 
 :root[data-vt-switching="true"] {
   transition: none;
+}
+
+/* Tier 0 ("off"): stop ALL animations and transitions immediately */
+:root[data-motion-tier="off"],
+:root[data-motion-tier="off"] *,
+:root[data-motion-tier="off"] *::before,
+:root[data-motion-tier="off"] *::after {
+  animation: none !important;
+  transition: none !important;
+  scroll-behavior: auto !important;
 }
 
 ::view-transition-old(root),
@@ -207,30 +243,8 @@ code,
 .tabular-num { font-variant-numeric: tabular-nums; }
 
 @media (prefers-reduced-motion: reduce) {
-  :root {
-    transition:
-      --bg 150ms linear,
-      --surface 150ms linear,
-      --line 150ms linear,
-      --control 150ms linear,
-      --muted 150ms linear,
-      --ink 150ms linear,
-      --accent 150ms linear,
-      --accent-ink 150ms linear,
-      --wash-a 150ms linear,
-      --wash-b 150ms linear,
-      --shape-1 150ms linear,
-      --shape-2 150ms linear,
-      --shape-3 150ms linear,
-      --shape-4 150ms linear,
-      --shape-5 150ms linear;
-  }
-
-  *,
-  *::before,
-  *::after {
-    animation-duration: 0.01ms !important;
-    animation-iteration-count: 1 !important;
-    scroll-behavior: auto !important;
+  :root[data-motion-tier="interactive"],
+  :root[data-motion-tier="full"] {
+    transition: none;
   }
 }

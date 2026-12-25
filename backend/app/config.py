@@ -1,4 +1,4 @@
-"""Application configuration for Wardrove MVP (local-first, zero required API keys)."""
+"""Application configuration for Wardrove (local SQLite default; pluggable cloud env vars)."""
 
 from __future__ import annotations
 
@@ -17,6 +17,18 @@ MEDIA_DIR = DATA_DIR / "media"
 ORIGINALS_DIR = MEDIA_DIR / "originals"
 PROCESSED_DIR = MEDIA_DIR / "processed"
 THUMBNAILS_DIR = MEDIA_DIR / "thumbnails"
+DIARY_MEDIA_DIR = MEDIA_DIR / "diary"
+PROFILE_MEDIA_DIR = MEDIA_DIR / "profile"
+CHAT_MEDIA_DIR = MEDIA_DIR / "chat"
+
+MEDIA_DIRS_BY_FOLDER: dict[str, Path] = {
+    "originals": ORIGINALS_DIR,
+    "processed": PROCESSED_DIR,
+    "thumbnails": THUMBNAILS_DIR,
+    "diary": DIARY_MEDIA_DIR,
+    "profile": PROFILE_MEDIA_DIR,
+    "chat": CHAT_MEDIA_DIR,
+}
 
 MODEL_PATH = Path(
     os.environ.get("WARDROBE_BG_MODEL_PATH", APP_DIR / "models" / "u2netp.onnx")
@@ -31,8 +43,41 @@ ENABLE_ONNX_BG = os.environ.get("WARDROBE_ENABLE_ONNX_BG", "true").lower() not i
 MAX_UPLOAD_BYTES = int(os.environ.get("WARDROBE_MAX_UPLOAD_BYTES", 15 * 1024 * 1024))
 MAX_IMAGE_PIXELS = int(os.environ.get("WARDROBE_MAX_IMAGE_PIXELS", 32_000_000))
 
-ALLOWED_EXTENSIONS = {".jpg", ".jpeg", ".png", ".webp", ".bmp", ".tif", ".tiff"}
-ALLOWED_FORMATS = {"JPEG", "PNG", "WEBP", "BMP", "TIFF"}
+# All 9 accepted raster image formats; SVG is explicitly forbidden everywhere.
+ALLOWED_EXTENSIONS = {
+    ".jpg",
+    ".jpeg",
+    ".png",
+    ".webp",
+    ".gif",
+    ".bmp",
+    ".tif",
+    ".tiff",
+    ".heic",
+    ".heif",
+    ".avif",
+}
+ALLOWED_FORMATS = {"JPEG", "PNG", "WEBP", "GIF", "BMP", "TIFF", "HEIF", "AVIF"}
+
+# Session & guest settings
+SESSION_COOKIE_NAME = "wardrove_session"
+CSRF_COOKIE_NAME = "wardrove_csrf"
+SESSION_TTL_DAYS = int(os.environ.get("WARDROBE_SESSION_TTL_DAYS", "30"))
+GUEST_TTL_HOURS = int(os.environ.get("WARDROBE_GUEST_TTL_HOURS", "48"))
+COOKIE_SECURE = os.environ.get(
+    "WARDROBE_COOKIE_SECURE", "true" if IS_VERCEL else "false"
+).lower() in ("1", "true", "yes")
+
+# Master secret for AES-256-GCM encryption of per-account AI API keys.
+# Refuses to save keys if missing!
+API_KEY_MASTER_SECRET = os.environ.get("API_KEY_MASTER_SECRET", "").strip()
+
+# Auth mode: require authentication for user-facing endpoints (can be bypassed only inside legacy unit fixtures via helper).
+LOGIN_MAX_ATTEMPTS = int(os.environ.get("WARDROBE_LOGIN_MAX_ATTEMPTS", "10"))
+LOGIN_WINDOW_MINUTES = int(os.environ.get("WARDROBE_LOGIN_WINDOW_MINUTES", "15"))
+
+# Maximum tool-calling rounds per stylist chat message
+MAX_AI_TOOL_ROUNDS = int(os.environ.get("WARDROBE_MAX_AI_TOOL_ROUNDS", "4"))
 
 _DEFAULT_CORS_ORIGINS = [
     "http://127.0.0.1:5173",
@@ -49,16 +94,15 @@ CORS_ORIGINS = list(dict.fromkeys(_DEFAULT_CORS_ORIGINS + _EXTRA_CORS))
 
 DEMO_AUTOSEED = os.environ.get(
     "WARDROBE_DEMO_AUTOSEED", "true" if IS_VERCEL else "false"
-).lower() in (
-    "1",
-    "true",
-    "yes",
-)
+).lower() in ("1", "true", "yes")
 DEMO_SEED_DIR = Path(
     os.environ.get("WARDROBE_DEMO_SEED_DIR", "/opt/demo_seed")
 ).resolve()
 
-# Extensible category metadata: maps each category to a structural role.
+# Persistent online DB/storage status (for honest /api/health & UI notice)
+STORAGE_BACKEND = "sqlite-local" if not os.environ.get("TURSO_DATABASE_URL") else "turso-configured-adapter-pending"
+MEDIA_BACKEND = "disk-local" if not os.environ.get("R2_BUCKET_NAME") else "r2-configured-adapter-pending"
+
 CATEGORY_ROLES: dict[str, str] = {
     "shirt": "top",
     "t_shirt": "top",
@@ -104,8 +148,6 @@ CATEGORY_ROLES: dict[str, str] = {
 CLOSED_FOOTWEAR_CATEGORIES = {"shoes", "sneakers", "loafers", "boots", "mojari"}
 OPEN_FOOTWEAR_CATEGORIES = {"sandals", "flats", "heels"}
 
-# Default soft weights (sum to 100). Hypotheses for transparent personal testing,
-# NOT scientifically validated laws (see Astra 12_RECOMMENDATION_ENGINE_DESIGN.md).
 DEFAULT_WEIGHTS: dict[str, float] = {
     "occasion": 25.0,
     "exposure": 25.0,
@@ -161,5 +203,14 @@ OCCASION_WEIGHT_PRESETS: dict[str, dict[str, float]] = {
 
 def ensure_dirs() -> None:
     """Create persistent storage directories if missing."""
-    for directory in (DATA_DIR, MEDIA_DIR, ORIGINALS_DIR, PROCESSED_DIR, THUMBNAILS_DIR):
+    for directory in (
+        DATA_DIR,
+        MEDIA_DIR,
+        ORIGINALS_DIR,
+        PROCESSED_DIR,
+        THUMBNAILS_DIR,
+        DIARY_MEDIA_DIR,
+        PROFILE_MEDIA_DIR,
+        CHAT_MEDIA_DIR,
+    ):
         directory.mkdir(parents=True, exist_ok=True)

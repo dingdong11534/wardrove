@@ -314,3 +314,134 @@ export interface ErasePreview {
   affected_outfits: { id: string; title: string; missing_pieces: string[] }[];
   warning: string;
 }
+
+export interface UiPrefs {
+  theme: ThemeMode;
+  motion_level: number;
+  canvas_composition: "mixed" | "stacked" | "arches";
+  dial_side: "left" | "right";
+  dial_y_ratio: number;
+  hand_tray_ids: string[];
+  color_follows: boolean;
+  color_strength: number;
+}
+
+export interface AuthUser {
+  id: string;
+  email: string;
+  display_name: string;
+  is_guest: boolean;
+  expires_at: string | null;
+  csrf_token: string;
+  avatar_url: string | null;
+  ui_prefs: UiPrefs;
+}
+
+export interface AuthMeResponse {
+  authenticated: boolean;
+  user: AuthUser | null;
+  legacy_available: { has_legacy: boolean; garments_count: number; outfits_count: number };
+  master_key_configured: boolean;
+  storage_backend: string;
+  media_backend: string;
+  guest_ttl_hours: number;
+}
+
+export interface OutfitSwapSuggestion {
+  replace_id: string;
+  replace_name: string;
+  with_id: string;
+  with_name: string;
+  with_thumb_url: string | null;
+  score_delta: number;
+  reason: string;
+}
+
+export interface OutfitRatingResponse {
+  score_total: number;
+  evidence_coverage: number;
+  breakdown?: Record<string, ScoreFactor>;
+  reasons: string[];
+  compromises: string[];
+  swaps: OutfitSwapSuggestion[];
+  summary: string;
+}
+
+export interface WardrobeInsights {
+  recently_worn: Garment[];
+  not_worn_lately: Garment[];
+  saved_looks: OutfitSummary[];
+}
+
+export interface DiaryEntry {
+  id: string;
+  worn_date: string;
+  outfit_id: string | null;
+  garment_ids: string[];
+  custom_name: string;
+  notes: string;
+  rating: number | null;
+  mood_label: string;
+  photo_url: string | null;
+  created_at?: string;
+}
+
+export type AiProviderId = "gemini" | "groq" | "xai";
+
+export interface AiKeyInfo {
+  id: string;
+  provider: AiProviderId;
+  label: string;
+  last4: string;
+  priority_order: number;
+  status: string;
+  last_error: string;
+  last_tested_at: string | null;
+  created_at: string;
+}
+
+export interface AiDisclosure {
+  name: string;
+  receives: string;
+  warning: string;
+  accepted: boolean;
+}
+
+export interface MemoryItem {
+  id: string;
+  kind: "style" | "fit" | "colour" | "occasion" | "weather" | "mood" | "avoid";
+  pref_key: string;
+  value: unknown;
+  source: string;
+  confidence: number;
+  user_agreed: number;
+  updated_at: string;
+}
+
+export interface ChatToolAction {
+  id: string;
+  tool_name: string;
+  args: Record<string, unknown>;
+  status: "pending_confirm" | "confirmed" | "rejected" | "undone";
+}
+
+export interface ChatThread {
+  id: string;
+  title: string;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface ChatMessage {
+  id: string;
+  role: "user" | "assistant" | "tool";
+  content: string;
+  attachments?: string[];
+  outfit_cards?: RecommendedOutfit[];
+  detected_intent?: { mood?: string; occasion?: string; weather?: string; summary?: string };
+  tool_actions?: ChatToolAction[];
+  provider_used?: string;
+  model_used?: string;
+  notices?: string[];
+  created_at?: string;
+}

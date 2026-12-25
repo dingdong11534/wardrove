@@ -72,6 +72,13 @@ def client():
         db_file.unlink()
     init_db(db_file)
     with TestClient(app) as c:
+        r = c.post(
+            "/api/auth/signup",
+            json={"email": "owner@example.com", "password": "TestPassword123!", "display_name": "Owner", "claim_existing": False},
+        )
+        assert r.status_code == 201, r.text
+        csrf = r.json()["user"]["csrf_token"]
+        c.headers.update({"X-CSRF-Token": csrf})
         yield c
 
 
@@ -349,7 +356,7 @@ def test_end_to_end_recommendation_and_gaps(client: TestClient):
     # Export JSON manifest works
     r_exp = client.get("/api/export")
     assert r_exp.status_code == 200
-    assert r_exp.json()["schema_version"] == "1.1.0"
+    assert r_exp.json()["schema_version"] == "2.0.0"
 
     # Delete saved outfit
     assert client.delete(f"/api/outfits/{saved_id}").status_code == 200

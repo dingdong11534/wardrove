@@ -1,7 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { AnimatePresence, motion, useAnimationControls, useMotionValue, animate } from "motion/react";
-import { Calendar, Move, Plus, Settings, Shirt, Sun, X } from "lucide-react";
+import { BookOpen, Calendar, MessageSquare, Move, Plus, Settings, Shirt, Sun, X } from "lucide-react";
 import {
   BASE_DURATIONS,
   BASE_SPRINGS,
@@ -18,6 +18,9 @@ export type AppScreen =
   | "wardrobe"
   | "add"
   | "planner"
+  | "diary"
+  | "stylist"
+  | "memory"
   | "settings"
   | "item"
   | "builder"
@@ -37,12 +40,14 @@ export const SCREEN_ORDER: Record<AppScreen, number> = {
   item: 1,
   builder: 1,
   planner: 2,
-  settings: 3,
-  add: 4,
-  lab: 5,
+  diary: 3,
+  stylist: 4,
+  memory: 4,
+  settings: 5,
+  add: 6,
+  lab: 7,
 };
 
-const ANGLE_STEP = 28;
 const DRAG_THRESHOLD_PX = 8;
 const EDGE_MARGIN_TOP = 88;
 const EDGE_MARGIN_BOTTOM = 88;
@@ -87,7 +92,7 @@ export function saveDialPosition(pos: DialPosition) {
 }
 
 interface NavEntry {
-  id: "today" | "wardrobe" | "planner" | "settings";
+  id: "today" | "wardrobe" | "planner" | "diary" | "stylist" | "settings";
   label: string;
   Icon: React.FC<{ size?: number }>;
 }
@@ -96,6 +101,8 @@ const NAV_ITEMS: NavEntry[] = [
   { id: "today", label: "Today", Icon: Sun },
   { id: "wardrobe", label: "Wardrobe", Icon: Shirt },
   { id: "planner", label: "Planner", Icon: Calendar },
+  { id: "diary", label: "Diary", Icon: BookOpen },
+  { id: "stylist", label: "Stylist", Icon: MessageSquare },
   { id: "settings", label: "Settings", Icon: Settings },
 ];
 
@@ -159,7 +166,11 @@ export const DialNav: React.FC<DialNavProps> = ({
   const hubMag = useMagnetic(!isExpanded || embedded);
 
   const highlightId =
-    activeScreen === "item" || activeScreen === "builder" ? "wardrobe" : activeScreen;
+    activeScreen === "item" || activeScreen === "builder"
+      ? "wardrobe"
+      : activeScreen === "memory"
+        ? "stylist"
+        : activeScreen;
   const activeIdx = Math.max(
     0,
     NAV_ITEMS.findIndex((x) => x.id === highlightId)
@@ -569,7 +580,7 @@ export const DialNav: React.FC<DialNavProps> = ({
                 {/* Arc items traveling out along the curve 50ms apart */}
                 {NAV_ITEMS.map(({ id, label, Icon }, idx) => {
                   const isActive = highlightId === id;
-                  const baseAngleDeg = (idx - 1.5) * ANGLE_STEP;
+                  const baseAngleDeg = (idx - (NAV_ITEMS.length - 1) / 2) * 24;
                   const rad = (baseAngleDeg * Math.PI) / 180;
                   const dist = Math.cos(rad) * arcRadius;
                   const targetX = sideIsLeft ? dist : -dist;
@@ -689,7 +700,7 @@ export const DialNav: React.FC<DialNavProps> = ({
           </div>
           {NAV_ITEMS.map(({ id, label, Icon }, idx) => {
             const isActive = highlightId === id;
-            const rad = ((idx - 1.5) * ANGLE_STEP * Math.PI) / 180;
+            const rad = ((idx - (NAV_ITEMS.length - 1) / 2) * 24 * Math.PI) / 180;
             return (
               <motion.button
                 key={id}

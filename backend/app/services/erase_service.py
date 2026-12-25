@@ -46,7 +46,7 @@ def _garment_media_rels(row: sqlite3.Row) -> list[str]:
     return out
 
 
-def _delete_unreferenced_media(conn: sqlite3.Connection, candidates: list[str]) -> int:
+def _delete_unreferenced_media(conn: sqlite3.Connection, candidates: list[str], user_id: str | None = None) -> int:
     if not candidates:
         return 0
     still_used: set[str] = set()
@@ -56,6 +56,13 @@ def _delete_unreferenced_media(conn: sqlite3.Connection, candidates: list[str]) 
         for col in ("image_original_path", "image_processed_path", "image_thumb_path"):
             if r[col]:
                 still_used.add(r[col])
+    if user_id:
+        for rel in set(candidates):
+            if rel not in still_used:
+                conn.execute("DELETE FROM media_assets WHERE user_id = ? AND storage_key = ?", (user_id, rel))
+    for r in conn.execute("SELECT storage_key FROM media_assets").fetchall():
+        if r["storage_key"]:
+            still_used.add(r["storage_key"])
     removed = 0
     for rel in set(candidates):
         if rel in still_used:
@@ -70,27 +77,40 @@ def _delete_unreferenced_media(conn: sqlite3.Connection, candidates: list[str]) 
     return removed
 
 
-def preview_erase(conn: sqlite3.Connection, selection: dict[str, bool]) -> dict[str, Any]:
+def preview_erase(conn: sqlite3.Connection, selection: dict[str, bool], user_id: str) -> dict[str, Any]:
     flags = _effective_flags(selection)
 
     total_garments = int(
-        conn.execute("SELECT COUNT(*) FROM garments WHERE active_status != 'deleted'").fetchone()[0]
+        conn.execute(
+            "SELECT COUNT(*) FROM garments WHERE user_id = ? AND active_status != 'deleted'",
+            (user_id,),
+        ).fetchone()[0]
     )
     sample_garments = int(
         conn.execute(
-            "SELECT COUNT(*) FROM garments WHERE active_status != 'deleted' AND is_sample = 1"
+            "SELECT COUNT(*) FROM garments WHERE user_id = ? AND active_status != 'deleted' AND is_sample = 1",
+            (user_id,),
         ).fetchone()[0]
     )
     own_garments = total_garments - sample_garments
-    total_outfits = int(conn.execute("SELECT COUNT(*) FROM outfits").fetchone()[0])
-    total_planner = int(conn.execute("SELECT COUNT(*) FROM planner_entries").fetchone()[0])
+    total_outfits = int(conn.execute("SELECT COUNT(*) FROM outfits WHERE user_id = ?", (user_id,)).fetchone()[0])
+    total_planner = int(conn.execute("SELECT COUNT(*) FROM planner_entries WHERE user_id = ?", (user_id,)).fetchone()[0])
     total_worn_outfits = int(
-        conn.execute("SELECT COUNT(*) FROM outfits WHERE status = 'worn' OR worn_at IS NOT NULL").fetchone()[0]
+        conn.execute(
+            "SELECT COUNT(*) FROM outfits WHERE user_id = ? AND (status = 'worn' OR worn_at IS NOT NULL)",
+            (user_id,),
+        ).fetchone()[0]
     )
     total_worn_fb = int(
-        conn.execute("SELECT COUNT(*) FROM outfit_feedback WHERE feedback_type = 'worn'").fetchone()[0]
+        conn.execute(
+            "SELECT COUNT(*) FROM outfit_feedback WHERE user_id = ? AND feedback_type = 'worn'",
+            (user_id,),
+        ).fetchone()[0]
     )
-    total_wishlist = int(conn.execute("SELECT COUNT(*) FROM wishlist_items").fetchone()[0])
+    total_diary = int(
+        conn.execute("SELECT COUNT(*) FROM wear_diary_entries WHERE user_id = ?", (user_id,)).fetchone()[0]
+    )
+    total_wishlist = int(conn.execute("SELECT COUNT(*) FROM wishlist_items WHERE user_id = ?", (user_id,)).fetchone()[0])
 
     erase_garments = (
         total_garments
@@ -102,11 +122,13 @@ def preview_erase(conn: sqlite3.Connection, selection: dict[str, bool]) -> dict[
     # Count images to remove
     if flags["all_garments"]:
         g_rows = conn.execute(
-            "SELECT image_original_path, image_processed_path, image_thumb_path FROM garments"
+            "SELECT image_original_path, image_processed_path, image_thumb_path FROM garments WHERE user_id = ?",
+            (user_id,),
         ).fetchall()
     elif flags["sample_items"]:
         g_rows = conn.execute(
-            "SELECT image_original_path, image_processed_path, image_thumb_path FROM garments WHERE is_sample = 1"
+            "SELECT image_original_path, image_processed_path, image_thumb_path FROM garments WHERE user_id = ? AND is_sample = 1",
+            (user_id,),
         ).fetchall()
     else:
         g_rows = []
@@ -120,8 +142,9 @@ def preview_erase(conn: sqlite3.Connection, selection: dict[str, bool]) -> dict[
                FROM outfit_members om
                JOIN outfits o ON o.id = om.outfit_id
                JOIN garments g ON g.id = om.garment_id
-               WHERE g.is_sample = 1
-               ORDER BY o.title"""
+               WHERE o.user_id = ? AND g.user_id = ? AND g.is_sample = 1
+               ORDER BY o.title""",
+            (user_id, user_id),
         ).fetchall()
         grouped: dict[str, dict[str, Any]] = {}
         for r in rows:
@@ -133,7 +156,7 @@ def preview_erase(conn: sqlite3.Connection, selection: dict[str, bool]) -> dict[
     keep_outfits = total_outfits - erase_outfits
     erase_planner = total_planner if flags["planner"] else 0
     keep_planner = total_planner - erase_planner
-    erase_wear = (total_worn_outfits + total_worn_fb) if flags["wear_history"] else 0
+    erase_wear = (total_worn_outfits + total_worn_fb + total_diary) if flags["wear_history"] else 0
     erase_prefs = flags["preferences"]
 
     return {
@@ -161,39 +184,55 @@ def preview_erase(conn: sqlite3.Connection, selection: dict[str, bool]) -> dict[
     }
 
 
-def execute_erase(conn: sqlite3.Connection, selection: dict[str, bool]) -> dict[str, Any]:
-    preview = preview_erase(conn, selection)
+def execute_erase(conn: sqlite3.Connection, selection: dict[str, bool], user_id: str) -> dict[str, Any]:
+    preview = preview_erase(conn, selection, user_id=user_id)
     flags = preview["flags"]
     now = utc_now_iso()
     media_to_delete: list[str] = []
 
     if flags["planner"]:
-        conn.execute("DELETE FROM planner_entries")
+        conn.execute("DELETE FROM planner_entries WHERE user_id = ?", (user_id,))
 
     if flags["outfits"]:
-        conn.execute("DELETE FROM outfit_members")
-        conn.execute("DELETE FROM outfits")
-        conn.execute("DELETE FROM outfit_feedback")
-
-    if flags["wear_history"] and not flags["outfits"]:
         conn.execute(
-            "UPDATE outfits SET status = 'saved', worn_at = NULL, updated_at = ? WHERE status = 'worn'",
-            (now,),
+            "DELETE FROM outfit_members WHERE outfit_id IN (SELECT id FROM outfits WHERE user_id = ?)",
+            (user_id,),
         )
-        conn.execute("DELETE FROM outfit_feedback WHERE feedback_type = 'worn'")
+        conn.execute("DELETE FROM outfits WHERE user_id = ?", (user_id,))
+        conn.execute("DELETE FROM outfit_feedback WHERE user_id = ?", (user_id,))
+
+    if flags["wear_history"]:
+        conn.execute("DELETE FROM wear_diary_entries WHERE user_id = ?", (user_id,))
+        if not flags["outfits"]:
+            conn.execute(
+                "UPDATE outfits SET status = 'saved', worn_at = NULL, updated_at = ? WHERE user_id = ? AND status = 'worn'",
+                (now, user_id),
+            )
+            conn.execute(
+                "DELETE FROM outfit_feedback WHERE user_id = ? AND feedback_type = 'worn'",
+                (user_id,),
+            )
 
     if flags["all_garments"]:
         rows = conn.execute(
-            "SELECT image_original_path, image_processed_path, image_thumb_path FROM garments"
+            "SELECT image_original_path, image_processed_path, image_thumb_path FROM garments WHERE user_id = ?",
+            (user_id,),
         ).fetchall()
         for r in rows:
             media_to_delete.extend(_garment_media_rels(r))
-        conn.execute("DELETE FROM garment_attributes")
-        conn.execute("DELETE FROM garment_state_events")
-        conn.execute("DELETE FROM garments")
+        conn.execute(
+            "DELETE FROM garment_attributes WHERE garment_id IN (SELECT id FROM garments WHERE user_id = ?)",
+            (user_id,),
+        )
+        conn.execute(
+            "DELETE FROM garment_state_events WHERE garment_id IN (SELECT id FROM garments WHERE user_id = ?)",
+            (user_id,),
+        )
+        conn.execute("DELETE FROM garments WHERE user_id = ?", (user_id,))
     elif flags["sample_items"]:
         sample_rows = conn.execute(
-            "SELECT id, name, category, image_original_path, image_processed_path, image_thumb_path FROM garments WHERE is_sample = 1"
+            "SELECT id, name, category, image_original_path, image_processed_path, image_thumb_path FROM garments WHERE user_id = ? AND is_sample = 1",
+            (user_id,),
         ).fetchall()
         for r in sample_rows:
             media_to_delete.extend(_garment_media_rels(r))
@@ -204,7 +243,7 @@ def execute_erase(conn: sqlite3.Connection, selection: dict[str, bool]) -> dict[
                    WHERE garment_id = ?""",
                 (r["name"] or r["category"], r["id"]),
             )
-            conn.execute("DELETE FROM garments WHERE id = ?", (r["id"],))
+            conn.execute("DELETE FROM garments WHERE id = ? AND user_id = ?", (r["id"], user_id))
 
     if flags["preferences"]:
         conn.execute(
@@ -223,18 +262,20 @@ def execute_erase(conn: sqlite3.Connection, selection: dict[str, bool]) -> dict[
                 lifestyle_notes = '',
                 theme = 'light',
                 updated_at = ?
-               WHERE id = 1""",
-            (now,),
+               WHERE user_id = ?""",
+            (now, user_id),
         )
         conn.execute(
-            "UPDATE scoring_config SET weights_json = ?, diversity_lambda = 5.0, updated_at = ? WHERE id = 1",
-            (json.dumps(DEFAULT_WEIGHTS), now),
+            "UPDATE scoring_config SET weights_json = ?, diversity_lambda = 5.0, updated_at = ? WHERE user_id = ?",
+            (json.dumps(DEFAULT_WEIGHTS), now, user_id),
         )
+        conn.execute("DELETE FROM learned_preferences WHERE user_id = ?", (user_id,))
 
     if flags["everything"]:
-        conn.execute("DELETE FROM wishlist_items")
+        conn.execute("DELETE FROM wishlist_items WHERE user_id = ?", (user_id,))
+        conn.execute("DELETE FROM chat_threads WHERE user_id = ?", (user_id,))
 
-    removed_files = _delete_unreferenced_media(conn, media_to_delete)
+    removed_files = _delete_unreferenced_media(conn, media_to_delete, user_id=user_id)
     return {
         "erased": True,
         "removed_image_files": removed_files,

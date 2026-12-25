@@ -4,8 +4,11 @@ import { api, ApiError } from "./api";
 import type { Garment, ThemeMode } from "./types";
 import type { AppThemeMode } from "./theme/engine";
 import { LivingThemeProvider, useLivingTheme } from "./theme/ThemeContext";
+import { MotionLevelProvider, useMotionLevel } from "./context/MotionContext";
+import { AuthProvider, useAuth } from "./context/AuthContext";
 import { HandProvider } from "./context/HandContext";
 import { LayeredCanvas } from "./components/LayeredCanvas";
+import { MotionQuickControl } from "./components/MotionQuickControl";
 import { FlyingGarmentLayer, HandTray } from "./components/HandTray";
 import { BASE_DURATIONS, ENTER_EASE, useReducedMotionPref } from "./motion";
 import {
@@ -27,6 +30,10 @@ import { OutfitBuilderScreen } from "./views/OutfitBuilderScreen";
 import { PlannerScreen } from "./views/PlannerScreen";
 import { SettingsScreen } from "./views/SettingsScreen";
 import { MotionLabScreen } from "./views/MotionLabScreen";
+import { LoginScreen } from "./views/LoginScreen";
+import { DiaryScreen } from "./views/DiaryScreen";
+import { StylistScreen } from "./views/StylistScreen";
+import { MemoryScreen } from "./views/MemoryScreen";
 
 interface LeadingEdgeWave {
   id: number;
@@ -53,7 +60,25 @@ function WardrobeAppInner({
   onThemeChange: (next: ThemeMode, origin?: { x: number; y: number }) => void;
 }) {
   const { ripple, setActiveGarment, triggerSavedTheme } = useLivingTheme();
+  const { setMotionLevel } = useMotionLevel();
+  const { user, loading: authLoading } = useAuth();
   const reduced = useReducedMotionPref();
+
+  // Sync persisted per-account UI preferences whenever a user logs in
+  useEffect(() => {
+    if (!user?.ui_prefs) return;
+    if (typeof user.ui_prefs.motion_level === "number") {
+      setMotionLevel(user.ui_prefs.motion_level);
+    }
+    if (user.ui_prefs.dial_side && typeof user.ui_prefs.dial_y_ratio === "number") {
+      const nextPos: DialPosition = {
+        side: user.ui_prefs.dial_side === "right" ? "right" : "left",
+        yRatio: user.ui_prefs.dial_y_ratio,
+      };
+      setDialPos(nextPos);
+      saveDialPosition(nextPos);
+    }
+  }, [user?.id]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const [screen, setScreen] = useState<AppScreen>(() => {
     if (import.meta.env.DEV && window.location.hash === "#motion-lab") return "lab";
@@ -99,7 +124,10 @@ function WardrobeAppInner({
   const handleDialPosChange = useCallback((next: DialPosition) => {
     setDialPos(next);
     saveDialPosition(next);
-  }, []);
+    if (user) {
+      void api.updateUiPrefs({ dial_side: next.side, dial_y_ratio: next.yRatio }).catch(() => {});
+    }
+  }, [user]);
 
   const handleResetDial = useCallback(() => {
     handleDialPosChange(DEFAULT_DIAL_POS);
@@ -157,8 +185,8 @@ function WardrobeAppInner({
   }, [onThemeChange]);
 
   useEffect(() => {
-    void loadWardrobe();
-  }, [loadWardrobe]);
+    if (user) void loadWardrobe();
+  }, [user?.id, loadWardrobe]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const handleToggleWash = async (g: Garment) => {
     const next = g.current_state === "ready" ? "washing" : "ready";
@@ -234,6 +262,19 @@ function WardrobeAppInner({
 
   const sideClass = dialPos.side === "right" ? "shell-dial-right" : "shell-dial-left";
 
+  if (authLoading) {
+    return (
+      <div className="login-shell">
+        <LayeredCanvas />
+        <p className="text-body text-muted">Loading your wardrobe...</p>
+      </div>
+    );
+  }
+
+  if (!user) {
+    return <LoginScreen resolvedTheme={resolvedTheme} onThemeChange={onThemeChange} />;
+  }
+
   return (
     <HandProvider garments={garments}>
       <div className={`app-shell ${sideClass}`}>
@@ -260,8 +301,15 @@ function WardrobeAppInner({
           )}
         </AnimatePresence>
 
-        {/* Single Light / Dark / Night arc button pinned top-right */}
-        <ThemeArcButton mode={resolvedTheme} onSelect={onThemeChange} />
+        {/* Top-right quick controls: Motion slider + Light/Dark/Night arc button */}
+        <div className="top-corner-controls">
+          <MotionQuickControl
+            onPersist={(lvl) => {
+              void api.updateUiPrefs({ motion_level: lvl }).catch(() => {});
+            }}
+          />
+          <ThemeArcButton mode={resolvedTheme} onSelect={onThemeChange} />
+        </div>
 
         <DialNav
           activeScreen={screen}
@@ -294,6 +342,8 @@ function WardrobeAppInner({
                 isOffline={isOffline}
                 onOpenItem={handleOpenItem}
                 onOpenAdd={() => navigate("add", 1)}
+                onOpenBuilder={() => navigate("builder", 1)}
+                onOpenStylist={() => navigate("stylist", 1)}
                 onOutfitChanged={() => void loadWardrobe()}
                 notify={(msg) => notify(msg)}
               />
@@ -358,6 +408,25 @@ function WardrobeAppInner({
                 isOffline={isOffline}
                 onOpenBuilder={() => navigate("builder", 1)}
                 notify={notify}
+              />
+            )}
+
+            {screen === "diary" && (
+              <DiaryScreen garments={garments} notify={(msg) => notify(msg)} />
+            )}
+
+            {screen === "stylist" && (
+              <StylistScreen
+                onOpenMemory={() => navigate("memory", 1)}
+                onItemCreated={(g) => handleItemSaved(g)}
+                notify={(msg) => notify(msg)}
+              />
+            )}
+
+            {screen === "memory" && (
+              <MemoryScreen
+                onBack={() => navigate("stylist", -1)}
+                notify={(msg) => notify(msg)}
               />
             )}
 
@@ -497,33 +566,37 @@ export default function App() {
 
   return (
     <MotionConfig reducedMotion="user">
-      <LivingThemeProvider mode={resolvedTheme}>
-        <WardrobeAppInner
-          theme={theme}
-          resolvedTheme={resolvedTheme}
-          onThemeChange={handleThemeChange}
-        />
-        {/* Soft accent leading-edge ring slightly ahead of the 700ms View Transition circle wipe */}
-        <AnimatePresence>
-          {edgeWave && (
-            <motion.div
-              key={edgeWave.id}
-              className="theme-leading-edge"
-              aria-hidden="true"
-              style={{
-                left: edgeWave.x,
-                top: edgeWave.y,
-                width: edgeWave.endRadius * 2,
-                height: edgeWave.endRadius * 2,
-              }}
-              initial={{ scale: 0.015, opacity: 0.72 }}
-              animate={{ scale: 1.02, opacity: 0 }}
-              exit={{ opacity: 0 }}
-              transition={{ duration: 0.7, ease: [0.23, 1, 0.32, 1] }}
+      <MotionLevelProvider>
+        <AuthProvider>
+          <LivingThemeProvider mode={resolvedTheme}>
+            <WardrobeAppInner
+              theme={theme}
+              resolvedTheme={resolvedTheme}
+              onThemeChange={handleThemeChange}
             />
-          )}
-        </AnimatePresence>
-      </LivingThemeProvider>
+            {/* Soft accent leading-edge ring slightly ahead of the 700ms View Transition circle wipe */}
+            <AnimatePresence>
+              {edgeWave && (
+                <motion.div
+                  key={edgeWave.id}
+                  className="theme-leading-edge"
+                  aria-hidden="true"
+                  style={{
+                    left: edgeWave.x,
+                    top: edgeWave.y,
+                    width: edgeWave.endRadius * 2,
+                    height: edgeWave.endRadius * 2,
+                  }}
+                  initial={{ scale: 0.015, opacity: 0.72 }}
+                  animate={{ scale: 1.02, opacity: 0 }}
+                  exit={{ opacity: 0 }}
+                  transition={{ duration: 0.7, ease: [0.23, 1, 0.32, 1] }}
+                />
+              )}
+            </AnimatePresence>
+          </LivingThemeProvider>
+        </AuthProvider>
+      </MotionLevelProvider>
     </MotionConfig>
   );
 }

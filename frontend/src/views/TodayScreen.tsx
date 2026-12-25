@@ -16,6 +16,7 @@ import type {
   OutfitContext,
   RecommendationResponse,
   RecommendedOutfit,
+  WardrobeInsights,
 } from "../types";
 import {
   BASE_DURATIONS,
@@ -35,6 +36,8 @@ interface Props {
   isOffline: boolean;
   onOpenItem: (g: Garment) => void;
   onOpenAdd: () => void;
+  onOpenBuilder?: () => void;
+  onOpenStylist?: () => void;
   onOutfitChanged: () => void;
   notify: (text: string) => void;
 }
@@ -71,6 +74,8 @@ export const TodayScreen: React.FC<Props> = ({
   isOffline,
   onOpenItem,
   onOpenAdd,
+  onOpenBuilder,
+  onOpenStylist,
   onOutfitChanged,
   notify,
 }) => {
@@ -107,6 +112,14 @@ export const TodayScreen: React.FC<Props> = ({
   const [swappedPieces, setSwappedPieces] = useState<Record<string, Garment[]>>({});
   const [detailsOpen, setDetailsOpen] = useState(false);
   const [savedIds, setSavedIds] = useState<Record<string, { id: string; isFav: boolean; status: "saved" | "worn" }>>({});
+  const [insights, setInsights] = useState<WardrobeInsights | null>(null);
+  const [notForMeOpen, setNotForMeOpen] = useState(false);
+  const [versusOpen, setVersusOpen] = useState(false);
+  const [versusIdx, setVersusIdx] = useState<[number, number]>([0, 1]);
+
+  useEffect(() => {
+    api.wardrobeInsights().then(setInsights).catch(() => setInsights(null));
+  }, [garments.length]);
 
   const fetchSuggestions = useCallback(async (context: OutfitContext) => {
     setLoading(true);
@@ -247,6 +260,46 @@ export const TodayScreen: React.FC<Props> = ({
         </button>
       </div>
 
+      {/* Decision Hub entryways */}
+      <div className="decision-entries" role="group" aria-label="Ways to decide what to wear">
+        <button type="button" className="decision-entry glass-surface" onClick={() => setSheetOpen(true)}>
+          <span className="h-sub">By occasion or weather</span>
+          <span className="text-small text-muted">{formatLabel(ctx.occasion)}, {ctx.temperature_c}°C</span>
+        </button>
+        <button
+          type="button"
+          className="decision-entry glass-surface"
+          disabled={outfits.length < 2}
+          onClick={() => { setVersusIdx([0, 1]); setVersusOpen(true); }}
+        >
+          <span className="h-sub">This or that</span>
+          <span className="text-small text-muted">Pick between two looks</span>
+        </button>
+        <button
+          type="button"
+          className="decision-entry glass-surface"
+          onClick={() => {
+            if (outfits.length > 1) {
+              setActiveIndex((i) => (i + 1) % outfits.length);
+              notify("Shuffled to another look");
+            } else {
+              void fetchSuggestions(ctx);
+            }
+          }}
+        >
+          <span className="h-sub">Shuffle with locks</span>
+          <span className="text-small text-muted">{ctx.locked_garment_ids.length} pieces locked</span>
+        </button>
+        <button type="button" className="decision-entry glass-surface" onClick={() => onOpenBuilder?.()}>
+          <span className="h-sub">Build in my hand</span>
+          <span className="text-small text-muted">Mix pieces and get a rating</span>
+        </button>
+        <button type="button" className="decision-entry glass-surface" onClick={() => onOpenStylist?.()}>
+          <span className="h-sub">Ask the stylist</span>
+          <span className="text-small text-muted">Chat by mood or plan</span>
+        </button>
+      </div>
+
       <SkeletonCrossfade loading={loading} skeleton={skeletonNode}>
         {offline ? (
           <StateNotice
@@ -339,7 +392,85 @@ export const TodayScreen: React.FC<Props> = ({
                       void saveOrWear(rawActive, { isFav: !activeSaved?.isFav })
                     }
                   />
+                  <button type="button" className="btn btn-ghost" onClick={() => setNotForMeOpen(true)}>
+                    Not for me
+                  </button>
                 </div>
+
+                {notForMeOpen && (
+                  <div className="diary-card glass-surface stack-8">
+                    <span className="text-small" style={{ fontWeight: 500 }}>Why skip this outfit?</span>
+                    <div className="row-8">
+                      {(["too_warm", "too_cold", "uncomfortable", "dislike"] as const).map((reason) => (
+                        <button
+                          key={reason}
+                          type="button"
+                          className="btn"
+                          style={{ minHeight: 34, fontSize: 13 }}
+                          onClick={() => {
+                            void api.sendFeedback({
+                              garment_ids: activeGarments.map((g) => g.id),
+                              occasion: ctx.occasion,
+                              feedback_type: reason,
+                              reason: formatLabel(reason),
+                            }).then(() => {
+                              setNotForMeOpen(false);
+                              notify("Feedback saved — future suggestions will adjust");
+                              if (outfits.length > 1) setActiveIndex((i) => (i + 1) % outfits.length);
+                            });
+                          }}
+                        >
+                          {reason === "too_warm" ? "Too warm" : reason === "too_cold" ? "Too cold" : reason === "uncomfortable" ? "Uncomfortable" : "Not my style"}
+                        </button>
+                      ))}
+                      <button type="button" className="btn btn-ghost" style={{ minHeight: 34, fontSize: 13 }} onClick={() => setNotForMeOpen(false)}>
+                        Cancel
+                      </button>
+                    </div>
+                  </div>
+                )}
+
+                {versusOpen && outfits[versusIdx[0]] && outfits[versusIdx[1]] && (
+                  <div className="modal-backdrop" role="dialog" aria-modal="true" aria-label="This or that outfit picker">
+                    <div className="diary-card stack-16" style={{ maxWidth: 680, width: "92%", background: "var(--bg)" }}>
+                      <div className="row-between">
+                        <h2 className="h-section">This or that</h2>
+                        <button type="button" className="btn btn-ghost" onClick={() => setVersusOpen(false)}>Close</button>
+                      </div>
+                      <div className="two-col">
+                        {versusIdx.map((oIdx) => {
+                          const candidate = outfits[oIdx];
+                          return (
+                            <button
+                              key={oIdx}
+                              type="button"
+                              className="diary-card glass-surface stack-8"
+                              style={{ textAlign: "left" }}
+                              onClick={() => {
+                                const nextChallenger = Math.max(versusIdx[0], versusIdx[1]) + 1;
+                                if (nextChallenger < outfits.length) {
+                                  setVersusIdx([oIdx, nextChallenger]);
+                                } else {
+                                  setActiveIndex(oIdx);
+                                  setVersusOpen(false);
+                                  notify(`Selected "${candidate.title}"`);
+                                }
+                              }}
+                            >
+                              <div className="carousel-mini-grid">
+                                {candidate.garments.slice(0, 4).map((g) => (
+                                  <img key={g.id} src={g.image_thumb_url || g.image_processed_url || ""} alt={g.name} />
+                                ))}
+                              </div>
+                              <span className="h-sub">{candidate.title}</span>
+                              <span className="text-small text-muted">{plainSummary(candidate.explanation.summary)}</span>
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  </div>
+                )}
 
                 {/* Collapsible Details panel (formality numbers, color degrees, score & evidence) */}
                 <div className="details-panel">
@@ -510,6 +641,48 @@ export const TodayScreen: React.FC<Props> = ({
             )}
 
             {/* Honest missing/unavailable section (no buy prompts) */}
+            {insights && (insights.recently_worn.length > 0 || insights.not_worn_lately.length > 0 || insights.saved_looks.length > 0) && (
+              <>
+                <hr className="divider" />
+                <div className="two-col">
+                  <div className="stack-8">
+                    <h2 className="h-sub">Recently worn</h2>
+                    {insights.recently_worn.length === 0 ? (
+                      <p className="text-small text-muted">Log outfits in Wear diary to track rotation.</p>
+                    ) : (
+                      <div className="row-8">
+                        {insights.recently_worn.slice(0, 4).map((g) => (
+                          <button key={g.id} type="button" className="btn btn-ghost" style={{ minHeight: 36, padding: "0 8px" }} onClick={() => onOpenItem(g)}>
+                            {g.name}
+                          </button>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                  <div className="stack-8">
+                    <h2 className="h-sub">Not worn lately</h2>
+                    <div className="row-8">
+                      {insights.not_worn_lately.slice(0, 4).map((g) => (
+                        <button key={g.id} type="button" className="btn btn-ghost" style={{ minHeight: 36, padding: "0 8px" }} onClick={() => onOpenItem(g)}>
+                          {g.name}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                </div>
+                {insights.saved_looks.length > 0 && (
+                  <div className="stack-8">
+                    <h2 className="h-sub">Saved looks</h2>
+                    <div className="row-8">
+                      {insights.saved_looks.slice(0, 5).map((o) => (
+                        <span key={o.id} className="diary-card text-small" style={{ padding: "6px 12px" }}>{o.title}</span>
+                      ))}
+                    </div>
+                  </div>
+                )}
+              </>
+            )}
+
             {result?.gap_analysis && (
               <>
                 <hr className="divider" />

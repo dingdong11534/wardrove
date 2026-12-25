@@ -263,7 +263,7 @@ export const AddItemScreen: React.FC<Props> = ({
           id="batch-file-input"
           ref={fileInputRef}
           type="file"
-          accept="image/*"
+          accept=".jpg,.jpeg,.png,.webp,.gif,.bmp,.tiff,.tif,.heic,.heif,.avif,image/jpeg,image/png,image/webp,image/gif,image/bmp,image/tiff,image/heic,image/heif,image/avif"
           multiple
           hidden
           onChange={(e) => {
@@ -275,7 +275,7 @@ export const AddItemScreen: React.FC<Props> = ({
           id="camera-file-input"
           ref={cameraInputRef}
           type="file"
-          accept="image/*"
+          accept=".jpg,.jpeg,.png,.webp,.gif,.bmp,.tiff,.tif,.heic,.heif,.avif,image/jpeg,image/png,image/webp,image/gif,image/bmp,image/tiff,image/heic,image/heif,image/avif"
           capture="environment"
           hidden
           onChange={(e) => {
@@ -289,7 +289,7 @@ export const AddItemScreen: React.FC<Props> = ({
           Drop clothing photos here or choose files
         </p>
         <p className="text-small text-muted">
-          Batch upload supported for JPG, PNG, WebP, BMP, and TIFF up to 15 MB each.
+          Batch upload supported for JPG, PNG, WebP, GIF, BMP, TIFF, HEIC, HEIF, and AVIF up to 15 MB each (SVG rejected).
         </p>
         <div className="row-12" style={{ marginTop: 8, justifyContent: "center" }}>
           <ProgressButton

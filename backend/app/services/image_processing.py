@@ -25,12 +25,20 @@ from pathlib import Path
 import numpy as np
 from PIL import Image, ImageFilter, ImageOps
 
+try:
+    import pillow_heif
+
+    pillow_heif.register_heif_opener()
+except ImportError:
+    pass
+
 from ..config import (
     ALLOWED_EXTENSIONS,
     ALLOWED_FORMATS,
     ENABLE_ONNX_BG,
     MAX_IMAGE_PIXELS,
     MAX_UPLOAD_BYTES,
+    MEDIA_DIRS_BY_FOLDER,
     MODEL_PATH,
     ORIGINALS_DIR,
     PROCESSED_DIR,
@@ -106,9 +114,12 @@ def validate_and_decode(raw_bytes: bytes, filename: str) -> tuple[Image.Image, s
 
     safe_name = Path(filename or "upload.jpg").name
     ext = Path(safe_name).suffix.lower()
+    head = raw_bytes[:512].lstrip().lower()
+    if ext == ".svg" or b"<svg" in head or (head.startswith(b"<?xml") and b"svg" in head):
+        raise InvalidImageError("SVG files are not allowed. Upload a raster image (JPEG, PNG, WebP, GIF, BMP, TIFF, HEIC, HEIF, or AVIF).")
     if ext not in ALLOWED_EXTENSIONS:
         raise InvalidImageError(
-            f"Unsupported file extension '{ext or '(none)'}'. Use JPG, PNG, WebP, BMP, or TIFF."
+            f"Unsupported file extension '{ext or '(none)'}'. Accepted formats: JPEG, PNG, WebP, GIF, BMP, TIFF, HEIC, HEIF, AVIF."
         )
 
     try:
@@ -118,7 +129,10 @@ def validate_and_decode(raw_bytes: bytes, filename: str) -> tuple[Image.Image, s
         img = Image.open(io.BytesIO(raw_bytes))
         fmt = (img.format or "").upper()
         if fmt not in ALLOWED_FORMATS:
-            raise InvalidImageError(f"Unsupported image format '{fmt}'.")
+            raise InvalidImageError(f"Unsupported image format '{fmt}'. Accepted formats: JPEG, PNG, WebP, GIF, BMP, TIFF, HEIC, HEIF, AVIF.")
+        # Handle animated GIFs safely by taking the first frame only
+        if fmt == "GIF" and getattr(img, "is_animated", False):
+            img.seek(0)
         img.load()
     except InvalidImageError:
         raise
@@ -351,12 +365,15 @@ def process_uploaded_garment_image(
     orig_path.write_bytes(raw_bytes)
 
     rgba_out, method, status, note = _make_clean_rgba(img, prefer_onnx=prefer_onnx)
-    # Pillow writes PNG without copying source EXIF/GPS metadata by default
-    rgba_out.save(proc_path, format="PNG", optimize=True)
+    # Strip ALL EXIF/GPS/XMP metadata by copying raw pixel buffer only
+    clean_rgba = Image.frombytes("RGBA", rgba_out.size, rgba_out.tobytes())
+    clean_rgba.save(proc_path, format="PNG", optimize=True)
 
-    thumb = rgba_out.copy()
+    thumb = clean_rgba.copy()
     thumb.thumbnail((420, 420), Image.Resampling.LANCZOS)
-    thumb.save(thumb_path, format="PNG", optimize=True)
+    thumb_name = f"{Path(thumb_name).stem}.webp"
+    thumb_path = THUMBNAILS_DIR / thumb_name
+    thumb.save(thumb_path, format="WEBP", quality=82, method=4)
 
     return ProcessedImageResult(
         original_rel=f"originals/{orig_name}",
@@ -366,9 +383,9 @@ def process_uploaded_garment_image(
         method=method,
         status=status,
         note=note,
-        width=rgba_out.width,
-        height=rgba_out.height,
-        rgba_for_analysis=np.asarray(rgba_out, dtype=np.uint8),
+        width=clean_rgba.width,
+        height=clean_rgba.height,
+        rgba_for_analysis=np.asarray(clean_rgba, dtype=np.uint8),
     )
 
 
@@ -422,3 +439,32 @@ def media_url(rel_path: str | None) -> str | None:
     if not rel_path:
         return None
     return f"/media/{rel_path}"
+
+
+def process_attachment_image(raw_bytes: bytes, filename: str, folder: str) -> dict[str, object]:
+    """Validate, EXIF-transpose, strip ALL metadata (GPS/EXIF/XMP), and convert to clean WebP.
+
+    Used for wear-diary photos, profile avatars, and stylist chat attachments.
+    """
+    ensure_dirs()
+    target_dir = MEDIA_DIRS_BY_FOLDER.get(folder)
+    if target_dir is None or folder not in ("diary", "profile", "chat"):
+        raise InvalidImageError(f"Invalid attachment folder '{folder}'.")
+    img, _ = validate_and_decode(raw_bytes, filename)
+    img = ImageOps.exif_transpose(img).convert("RGB")
+    img.thumbnail((1400, 1400), Image.Resampling.LANCZOS)
+    # Fresh pixel buffer guarantees ZERO residual EXIF, GPS, or XMP metadata
+    clean = Image.frombytes("RGB", img.size, img.tobytes())
+    out_name = f"{uuid.uuid4().hex}.webp"
+    out_path = target_dir / out_name
+    clean.save(out_path, format="WEBP", quality=84, method=4)
+    data = out_path.read_bytes()
+    return {
+        "storage_key": f"{folder}/{out_name}",
+        "url": media_url(f"{folder}/{out_name}"),
+        "mime_type": "image/webp",
+        "byte_size": len(data),
+        "sha256": hashlib.sha256(data).hexdigest(),
+        "width": clean.width,
+        "height": clean.height,
+    }

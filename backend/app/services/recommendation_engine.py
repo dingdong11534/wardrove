@@ -150,8 +150,15 @@ def _days_since(iso_str: str | None) -> float | None:
         return None
 
 
-def _load_profile_and_weights(conn: sqlite3.Connection, preset: str) -> tuple[dict[str, Any], dict[str, float], float]:
-    prow = conn.execute("SELECT * FROM user_profile WHERE id = 1").fetchone()
+def _load_profile_and_weights(
+    conn: sqlite3.Connection,
+    preset: str,
+    user_id: str | None = None,
+) -> tuple[dict[str, Any], dict[str, float], float]:
+    if user_id:
+        prow = conn.execute("SELECT * FROM user_profile WHERE user_id = ?", (user_id,)).fetchone()
+    else:
+        prow = conn.execute("SELECT * FROM user_profile LIMIT 1").fetchone()
     profile: dict[str, Any] = {
         "fit_preferences": json.loads(prow["fit_preferences_json"] or "[]") if prow else [],
         "preferred_colours": [c.lower() for c in json.loads(prow["preferred_colours_json"] or "[]")] if prow else [],
@@ -163,7 +170,10 @@ def _load_profile_and_weights(conn: sqlite3.Connection, preset: str) -> tuple[di
         "disliked_combinations": json.loads(prow["disliked_combinations_json"] or "[]") if prow else [],
     }
 
-    crow = conn.execute("SELECT * FROM scoring_config WHERE id = 1").fetchone()
+    if user_id:
+        crow = conn.execute("SELECT * FROM scoring_config WHERE user_id = ?", (user_id,)).fetchone()
+    else:
+        crow = conn.execute("SELECT * FROM scoring_config LIMIT 1").fetchone()
     if crow:
         saved_weights = json.loads(crow["weights_json"])
         lam = float(crow["diversity_lambda"])
@@ -176,13 +186,25 @@ def _load_profile_and_weights(conn: sqlite3.Connection, preset: str) -> tuple[di
     return profile, saved_weights, lam
 
 
-def _load_feedback_priors(conn: sqlite3.Connection, occasion: str) -> tuple[dict[str, tuple[int, int]], dict[str, int]]:
+def _load_feedback_priors(
+    conn: sqlite3.Connection,
+    occasion: str,
+    user_id: str | None = None,
+) -> tuple[dict[str, tuple[int, int]], dict[str, int]]:
     """Aggregate non-undone explicit feedback into per-garment (likes, dislikes) and warm/cold alerts."""
-    rows = conn.execute(
-        """SELECT garment_ids_json, occasion, feedback_type
-           FROM outfit_feedback
-           WHERE is_undone = 0 AND feedback_type IN ('like', 'dislike', 'worn', 'too_warm', 'too_cold', 'uncomfortable')"""
-    ).fetchall()
+    if user_id:
+        rows = conn.execute(
+            """SELECT garment_ids_json, occasion, feedback_type
+               FROM outfit_feedback
+               WHERE user_id = ? AND is_undone = 0 AND feedback_type IN ('like', 'dislike', 'worn', 'too_warm', 'too_cold', 'uncomfortable')""",
+            (user_id,),
+        ).fetchall()
+    else:
+        rows = conn.execute(
+            """SELECT garment_ids_json, occasion, feedback_type
+               FROM outfit_feedback
+               WHERE is_undone = 0 AND feedback_type IN ('like', 'dislike', 'worn', 'too_warm', 'too_cold', 'uncomfortable')"""
+        ).fetchall()
     garment_ld: dict[str, list[int]] = {}
     thermal_flags: dict[str, int] = {}
     occ_l = occasion.lower()
@@ -962,12 +984,17 @@ def _diagnose_gaps(
 def generate_recommendations(
     conn: sqlite3.Connection,
     context: dict[str, Any],
+    user_id: str | None = None,
 ) -> dict[str, Any]:
     """Main entry point: returns ranked diverse outfits, score traces, explanations, and gap diagnosis."""
     target_iso = context.get("target_date")
-    all_garments = list_garments(conn, include_archived=False, target_iso=target_iso)
-    profile, weights, div_lambda = _load_profile_and_weights(conn, context.get("weight_preset", "custom"))
-    feedback_ld, thermal_flags = _load_feedback_priors(conn, context.get("occasion", "casual"))
+    all_garments = list_garments(conn, include_archived=False, target_iso=target_iso, user_id=user_id)
+    profile, weights, div_lambda = _load_profile_and_weights(
+        conn, context.get("weight_preset", "custom"), user_id=user_id
+    )
+    feedback_ld, thermal_flags = _load_feedback_priors(
+        conn, context.get("occasion", "casual"), user_id=user_id
+    )
 
     locked_set = set(context.get("locked_garment_ids") or [])
     excluded_set = set(context.get("excluded_garment_ids") or [])
@@ -1162,4 +1189,115 @@ def generate_recommendations(
             "Compatibility scores are transparent heuristic summaries of your configurable weights, "
             "not scientifically validated fashion ratings."
         ),
+    }
+
+
+recommend_outfits = generate_recommendations
+
+
+def rate_specific_outfit(
+    conn: sqlite3.Connection,
+    user_id: str,
+    garment_ids: list[str],
+    context: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    """Score any user-assembled set (e.g. from the Hand Tray) with the deterministic engine
+    and suggest concrete single-piece swaps from the user's own clean wardrobe.
+    """
+    ctx = {
+        "occasion": (context or {}).get("occasion", "casual"),
+        "weather": (context or {}).get("weather", "clear"),
+        "temperature_c": float((context or {}).get("temperature_c", 26.0)),
+        "vibe": (context or {}).get("vibe", "balanced"),
+    }
+    all_owned = list_garments(conn, include_archived=False, user_id=user_id)
+    by_id = {g["id"]: g for g in all_owned}
+    items = [by_id[gid] for gid in garment_ids if gid in by_id]
+    if not items:
+        return {
+            "score_total": 0.0,
+            "summary": "Add clean items from your wardrobe to rate an outfit.",
+            "reasons": [],
+            "swaps": [],
+            "colour": None,
+        }
+
+    profile, weights, _ = _load_profile_and_weights(conn, ctx.get("weight_preset", "custom"), user_id=user_id)
+    feedback_ld, thermal_flags = _load_feedback_priors(conn, ctx["occasion"], user_id=user_id)
+
+    occ_x, occ_q, occ_note = _score_occasion(items, ctx)
+    exp_x, exp_q, exp_note, exp_comp = _score_exposure(items, ctx, thermal_flags)
+    comf_x, comf_q, comf_note, comf_comp = _score_comfort(items, ctx, profile)
+    comp_x, comp_q, comp_detail, comp_note = _score_composition(items, ctx)
+    taste_x, taste_q, taste_note = _score_taste(items, ctx, profile, feedback_ld)
+    rot_x, rot_q, rot_note = _score_rotation(items, ctx)
+
+    scored = compute_reliability_adjusted_score(
+        {
+            "occasion": (occ_x, occ_q),
+            "exposure": (exp_x, exp_q),
+            "comfort": (comf_x, comf_q),
+            "composition": (comp_x, comp_q),
+            "taste": (taste_x, taste_q),
+            "rotation": (rot_x, rot_q),
+        },
+        weights,
+    )
+    base_score = scored["total"]
+
+    # Try swapping each piece with up to 5 clean alternatives in the same role
+    swaps: list[dict[str, Any]] = []
+    current_ids = {g["id"] for g in items}
+    ready_pool = [g for g in all_owned if g["current_state"] == "ready" and g["id"] not in current_ids]
+    for idx, piece in enumerate(items):
+        alts = [g for g in ready_pool if g["role"] == piece["role"]][:5]
+        best_alt = None
+        best_gain = 1.5  # only suggest swaps that meaningfully improve score
+        for alt in alts:
+            trial = [*items[:idx], alt, *items[idx + 1 :]]
+            t_occ = _score_occasion(trial, ctx)
+            t_exp = _score_exposure(trial, ctx, thermal_flags)
+            t_comf = _score_comfort(trial, ctx, profile)
+            t_comp = _score_composition(trial, ctx)
+            t_taste = _score_taste(trial, ctx, profile, feedback_ld)
+            t_rot = _score_rotation(trial, ctx)
+            t_sc = compute_reliability_adjusted_score(
+                {
+                    "occasion": (t_occ[0], t_occ[1]),
+                    "exposure": (t_exp[0], t_exp[1]),
+                    "comfort": (t_comf[0], t_comf[1]),
+                    "composition": (t_comp[0], t_comp[1]),
+                    "taste": (t_taste[0], t_taste[1]),
+                    "rotation": (t_rot[0], t_rot[1]),
+                },
+                weights,
+            )["total"]
+            gain = round(t_sc - base_score, 1)
+            if gain >= best_gain:
+                best_gain = gain
+                best_alt = (alt, gain, t_comp[2]["colour"]["explanation"])
+        if best_alt:
+            swaps.append(
+                {
+                    "replace_id": piece["id"],
+                    "replace_name": piece["name"],
+                    "with_id": best_alt[0]["id"],
+                    "with_name": best_alt[0]["name"],
+                    "with_thumb_url": best_alt[0].get("image_thumb_url") or best_alt[0].get("image_processed_url"),
+                    "score_delta": best_alt[1],
+                    "reason": f"Swapping {piece['name']} for {best_alt[0]['name']} adds +{best_alt[1]:.1f} points. {best_alt[2]}",
+                }
+            )
+
+    reasons = [occ_note, exp_note, comp_detail["colour"]["explanation"], rot_note]
+    compromises = list(dict.fromkeys([*exp_comp, *comf_comp]))
+    return {
+        "score_total": base_score,
+        "evidence_coverage": scored["evidence_coverage"],
+        "breakdown": scored["breakdown"],
+        "reasons": reasons,
+        "compromises": compromises,
+        "swaps": swaps[:3],
+        "colour": comp_detail["colour"],
+        "summary": " ".join([occ_note, exp_note, comp_detail["colour"]["explanation"]]),
     }

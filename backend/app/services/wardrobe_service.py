@@ -217,13 +217,22 @@ def list_garments(
     occasion: str = "",
     include_archived: bool = False,
     target_iso: str | None = None,
+    user_id: str | None = None,
+    limit: int | None = None,
+    offset: int = 0,
 ) -> list[dict[str, Any]]:
     statuses = ("active", "archived") if include_archived else ("active",)
     placeholders = ",".join("?" for _ in statuses)
-    rows = conn.execute(
-        f"SELECT * FROM garments WHERE active_status IN ({placeholders}) ORDER BY created_at DESC",
-        statuses,
-    ).fetchall()
+    if user_id:
+        rows = conn.execute(
+            f"SELECT * FROM garments WHERE user_id = ? AND active_status IN ({placeholders}) ORDER BY created_at DESC",
+            (user_id, *statuses),
+        ).fetchall()
+    else:
+        rows = conn.execute(
+            f"SELECT * FROM garments WHERE active_status IN ({placeholders}) ORDER BY created_at DESC",
+            statuses,
+        ).fetchall()
 
     items = [serialize_garment(conn, r, target_iso) for r in rows]
     s = search.strip().lower()
@@ -263,7 +272,79 @@ def list_garments(
             if s not in hay:
                 continue
         out.append(g)
+    if offset > 0:
+        out = out[offset:]
+    if limit is not None:
+        out = out[: max(0, limit)]
     return out
+
+
+def get_garment(
+    conn: sqlite3.Connection,
+    garment_id: str,
+    user_id: str | None = None,
+    target_iso: str | None = None,
+) -> dict[str, Any] | None:
+    if user_id:
+        row = conn.execute(
+            "SELECT * FROM garments WHERE id = ? AND user_id = ? AND active_status != 'deleted'",
+            (garment_id, user_id),
+        ).fetchone()
+    else:
+        row = conn.execute(
+            "SELECT * FROM garments WHERE id = ? AND active_status != 'deleted'",
+            (garment_id,),
+        ).fetchone()
+    if not row:
+        return None
+    return serialize_garment(conn, row, target_iso)
+
+
+def save_outfit(
+    conn: sqlite3.Connection,
+    data: dict[str, Any],
+    user_id: str = "legacy-owner",
+) -> dict[str, Any]:
+    oid = f"o_{uuid.uuid4().hex[:12]}"
+    now = utc_now_iso()
+    status = data.get("status", "saved")
+    worn_at = now if status == "worn" else None
+    conn.execute(
+        """INSERT INTO outfits (
+            id, user_id, title, description, template, context_json,
+            score_total, evidence_coverage, explanation_json,
+            is_saved, is_favourite, status, worn_at, created_at, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?, ?)""",
+        (
+            oid,
+            user_id,
+            data.get("title", "Saved outfit"),
+            data.get("description", ""),
+            data.get("template", "separates"),
+            json.dumps(data.get("context", {})),
+            data.get("score_total"),
+            data.get("evidence_coverage"),
+            json.dumps(data.get("explanation", {})),
+            1 if data.get("is_favourite") else 0,
+            status,
+            worn_at,
+            now,
+            now,
+        ),
+    )
+    for idx, gid in enumerate(data.get("garment_ids", [])):
+        g_row = conn.execute(
+            "SELECT id, role FROM garments WHERE id = ? AND user_id = ? AND active_status != 'deleted'",
+            (gid, user_id),
+        ).fetchone()
+        if not g_row:
+            continue
+        conn.execute(
+            """INSERT INTO outfit_members (outfit_id, garment_id, role, layer_order)
+               VALUES (?, ?, ?, ?)""",
+            (oid, gid, g_row["role"], idx + 1),
+        )
+    return {"id": oid, "title": data.get("title", "Saved outfit"), "status": status, "worn_at": worn_at}
 
 
 def create_garment(
@@ -273,6 +354,7 @@ def create_garment(
     auto_attrs: dict[str, tuple[Any, float]] | None = None,
     model_revision: str = "",
     confirmed_fields: set[str] | None = None,
+    user_id: str = "legacy-owner",
 ) -> dict[str, Any]:
     gid = data.get("id") or f"g_{uuid.uuid4().hex[:12]}"
     now = utc_now_iso()
@@ -287,7 +369,7 @@ def create_garment(
     img = image_meta or {}
     conn.execute(
         """INSERT INTO garments (
-            id, name, category, subcategory, role,
+            id, user_id, name, category, subcategory, role,
             color_main, color_main_hex, color_secondary_json,
             pattern, fabric, texture, fit, silhouette, length, style,
             formality, seasons_json, temp_min_c, temp_max_c, occasions_json,
@@ -295,9 +377,10 @@ def create_garment(
             image_original_path, image_processed_path, image_thumb_path,
             processing_method, processing_status, processing_note, image_sha256,
             dominant_palette_json, notes, purchase_price, is_sample, active_status, revision, created_at, updated_at
-        ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,1,?,?)""",
+        ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,1,?,?)""",
         (
             gid,
+            user_id,
             data["name"].strip(),
             cat,
             data.get("subcategory", ""),
@@ -365,11 +448,18 @@ def update_garment(
     conn: sqlite3.Connection,
     garment_id: str,
     updates: dict[str, Any],
+    user_id: str | None = None,
 ) -> dict[str, Any] | None:
-    row = conn.execute(
-        "SELECT * FROM garments WHERE id = ? AND active_status != 'deleted'",
-        (garment_id,),
-    ).fetchone()
+    if user_id:
+        row = conn.execute(
+            "SELECT * FROM garments WHERE id = ? AND user_id = ? AND active_status != 'deleted'",
+            (garment_id, user_id),
+        ).fetchone()
+    else:
+        row = conn.execute(
+            "SELECT * FROM garments WHERE id = ? AND active_status != 'deleted'",
+            (garment_id,),
+        ).fetchone()
     if row is None:
         return None
 
@@ -497,11 +587,18 @@ def add_state_event(
     effective_from: str | None = None,
     effective_until: str | None = None,
     note: str = "",
+    user_id: str | None = None,
 ) -> dict[str, Any] | None:
-    row = conn.execute(
-        "SELECT id FROM garments WHERE id = ? AND active_status != 'deleted'",
-        (garment_id,),
-    ).fetchone()
+    if user_id:
+        row = conn.execute(
+            "SELECT id FROM garments WHERE id = ? AND user_id = ? AND active_status != 'deleted'",
+            (garment_id, user_id),
+        ).fetchone()
+    else:
+        row = conn.execute(
+            "SELECT id FROM garments WHERE id = ? AND active_status != 'deleted'",
+            (garment_id,),
+        ).fetchone()
     if row is None:
         return None
     now = utc_now_iso()
@@ -516,12 +613,22 @@ def add_state_event(
     return dict(ev)
 
 
-def soft_delete_garment(conn: sqlite3.Connection, garment_id: str) -> dict[str, Any] | None:
+def soft_delete_garment(
+    conn: sqlite3.Connection,
+    garment_id: str,
+    user_id: str | None = None,
+) -> dict[str, Any] | None:
     """Tombstone delete and mark affected saved outfits as missing this piece (never delete outfits)."""
-    row = conn.execute(
-        "SELECT id, name, category FROM garments WHERE id = ? AND active_status != 'deleted'",
-        (garment_id,),
-    ).fetchone()
+    if user_id:
+        row = conn.execute(
+            "SELECT id, name, category FROM garments WHERE id = ? AND user_id = ? AND active_status != 'deleted'",
+            (garment_id, user_id),
+        ).fetchone()
+    else:
+        row = conn.execute(
+            "SELECT id, name, category FROM garments WHERE id = ? AND active_status != 'deleted'",
+            (garment_id,),
+        ).fetchone()
     if not row:
         return None
     label = row["name"] or row["category"]

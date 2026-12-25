@@ -46,10 +46,12 @@ from .schemas import (
     WishlistItemCreate,
     WishlistItemUpdate,
 )
+from .services.auth_service import require_auth
 from .services.backup_service import export_wardrobe_manifest, export_wardrobe_zip_bytes
 from .services.classifier import estimate_garment_attributes
 from .services.colour_engine import FASHION_COLOR_HEX, describe_hex, resolve_garment_color_hex
 from .services.erase_service import execute_erase, preview_erase
+from .routers_v2 import _register_media_row, router as v2_router
 from .services.image_processing import (
     InvalidImageError,
     process_uploaded_garment_image,
@@ -205,11 +207,13 @@ async def structured_request_logging(request: Request, call_next):
 app.add_middleware(
     CORSMiddleware,
     allow_origins=CORS_ORIGINS,
-    allow_credentials=False,
+    allow_credentials=True,
     allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
     allow_headers=["*"],
     expose_headers=["X-Request-ID"],
 )
+
+app.include_router(v2_router)
 
 
 @app.get("/api/health")
@@ -239,25 +243,35 @@ def meta() -> dict[str, Any]:
 
 
 # ---------------------------------------------------------------------------
-# Safe Media Serving (strictly confined inside data/media/)
+# Safe Owner-Checked Media Serving (strictly confined inside data/media/)
 # ---------------------------------------------------------------------------
 @app.get("/media/{folder}/{filename}")
-def serve_media(folder: str, filename: str):
-    if folder not in ("originals", "processed", "thumbnails"):
+def serve_media(folder: str, filename: str, request: Request):
+    if folder not in ("originals", "processed", "thumbnails", "diary", "profile", "chat"):
         raise HTTPException(status_code=404, detail="Invalid media folder.")
     if ".." in filename or "/" in filename or "\\" in filename:
         raise HTTPException(status_code=400, detail="Invalid filename.")
-    path = resolve_safe_media_path(f"{folder}/{filename}")
+    storage_key = f"{folder}/{filename}"
+    with db_session() as conn:
+        sess = require_auth(conn, request)
+        asset = conn.execute(
+            "SELECT user_id FROM media_assets WHERE storage_key = ? AND user_id = ? LIMIT 1",
+            (storage_key, sess["user_id"]),
+        ).fetchone()
+        if not asset:
+            raise HTTPException(status_code=404, detail="Media file not found.")
+    path = resolve_safe_media_path(storage_key)
     if path is None or not path.is_file():
         raise HTTPException(status_code=404, detail="Media file not found.")
-    return FileResponse(path)
+    return FileResponse(path, headers={"Cache-Control": "private, max-age=3600"})
 
 
 # ---------------------------------------------------------------------------
-# Wardrobe CRUD + Image Upload / Reprocessing + State Events
+# Wardrobe CRUD + Image Upload / Reprocessing + State Events (user-scoped)
 # ---------------------------------------------------------------------------
 @app.get("/api/garments")
 def api_list_garments(
+    request: Request,
     search: str = Query(default=""),
     category: str = Query(default=""),
     state: str = Query(default=""),
@@ -265,9 +279,12 @@ def api_list_garments(
     occasion: str = Query(default=""),
     include_archived: bool = Query(default=False),
     target_date: str | None = Query(default=None),
+    limit: int | None = Query(default=None, ge=1, le=200),
+    offset: int = Query(default=0, ge=0),
 ) -> dict[str, Any]:
     with db_session() as conn:
-        items = list_garments(
+        sess = require_auth(conn, request)
+        all_items = list_garments(
             conn,
             search=search,
             category=category,
@@ -276,16 +293,20 @@ def api_list_garments(
             occasion=occasion,
             include_archived=include_archived,
             target_iso=target_date,
+            user_id=sess["user_id"],
         )
-    return {"count": len(items), "items": items}
+        total = len(all_items)
+        page = all_items[offset : offset + limit] if limit is not None else all_items[offset:]
+    return {"count": len(page), "total": total, "items": page}
 
 
 @app.get("/api/garments/{garment_id}")
-def api_get_garment(garment_id: str) -> dict[str, Any]:
+def api_get_garment(garment_id: str, request: Request) -> dict[str, Any]:
     with db_session() as conn:
+        sess = require_auth(conn, request)
         row = conn.execute(
-            "SELECT * FROM garments WHERE id = ? AND active_status != 'deleted'",
-            (garment_id,),
+            "SELECT * FROM garments WHERE id = ? AND user_id = ? AND active_status != 'deleted'",
+            (garment_id, sess["user_id"]),
         ).fetchone()
         if not row:
             raise HTTPException(status_code=404, detail="Garment not found.")
@@ -304,9 +325,9 @@ def api_get_garment(garment_id: str) -> dict[str, Any]:
                 """SELECT DISTINCT o.id, o.title, o.status, o.is_favourite, o.worn_at
                    FROM outfit_members om
                    JOIN outfits o ON o.id = om.outfit_id
-                   WHERE om.garment_id = ? AND om.is_missing = 0
+                   WHERE om.garment_id = ? AND o.user_id = ? AND om.is_missing = 0
                    ORDER BY o.updated_at DESC""",
-                (garment_id,),
+                (garment_id, sess["user_id"]),
             ).fetchall()
         ]
         for o in outfits_using:
@@ -316,15 +337,17 @@ def api_get_garment(garment_id: str) -> dict[str, Any]:
 
 
 @app.post("/api/garments", status_code=201)
-def api_create_garment(payload: GarmentCreate) -> dict[str, Any]:
+def api_create_garment(payload: GarmentCreate, request: Request) -> dict[str, Any]:
     data = payload.model_dump()
     confirmed = {k for k, v in data.items() if v not in ("", None, [], "unknown")}
     with db_session() as conn:
-        return create_garment(conn, data, confirmed_fields=confirmed)
+        sess = require_auth(conn, request, verify_csrf=True)
+        return create_garment(conn, data, confirmed_fields=confirmed, user_id=sess["user_id"])
 
 
 @app.post("/api/garments/upload", status_code=201)
 async def api_upload_garment(
+    request: Request,
     file: UploadFile = File(...),
     name: str = Form(default=""),
     category: str = Form(default=""),
@@ -340,6 +363,9 @@ async def api_upload_garment(
     occasions: str = Form(default=""),
     notes: str = Form(default=""),
 ) -> dict[str, Any]:
+    with db_session() as conn:
+        sess = require_auth(conn, request, verify_csrf=True)
+        uid = sess["user_id"]
     raw = await file.read()
     try:
         proc = process_uploaded_garment_image(
@@ -415,10 +441,9 @@ async def api_upload_garment(
     }
 
     with db_session() as conn:
-        # Check exact duplicate SHA-256 hint (non-blocking warning, never auto-merged!)
         dup = conn.execute(
-            "SELECT id, name FROM garments WHERE image_sha256 = ? AND active_status = 'active' LIMIT 1",
-            (proc.sha256,),
+            "SELECT id, name FROM garments WHERE user_id = ? AND image_sha256 = ? AND active_status = 'active' LIMIT 1",
+            (uid, proc.sha256),
         ).fetchone()
         g = create_garment(
             conn,
@@ -436,7 +461,23 @@ async def api_upload_garment(
             auto_attrs=auto_attrs,
             model_revision=est.model_revision,
             confirmed_fields=confirmed_fields,
+            user_id=uid,
         )
+        for rel, kind in (
+            (proc.original_rel, "garment_orig"),
+            (proc.processed_rel, "garment_proc"),
+            (proc.thumb_rel, "garment_thumb"),
+        ):
+            if rel:
+                _register_media_row(
+                    conn,
+                    uid,
+                    kind,
+                    rel,
+                    "image/webp" if rel.endswith(".webp") else "image/png" if rel.endswith(".png") else "image/jpeg",
+                    0,
+                    proc.sha256,
+                )
         if dup:
             g["duplicate_warning"] = (
                 f"Identical image bytes already exist on '{dup['name']}' (kept separate in case you own two copies)."
@@ -447,12 +488,14 @@ async def api_upload_garment(
 @app.post("/api/garments/{garment_id}/reprocess")
 def api_reprocess_garment(
     garment_id: str,
+    request: Request,
     prefer_onnx: bool = Query(default=True),
 ) -> dict[str, Any]:
     with db_session() as conn:
+        sess = require_auth(conn, request, verify_csrf=True)
         row = conn.execute(
-            "SELECT image_original_path FROM garments WHERE id = ? AND active_status != 'deleted'",
-            (garment_id,),
+            "SELECT image_original_path FROM garments WHERE id = ? AND user_id = ? AND active_status != 'deleted'",
+            (garment_id, sess["user_id"]),
         ).fetchone()
         if not row:
             raise HTTPException(status_code=404, detail="Garment not found.")
@@ -477,32 +520,39 @@ def api_reprocess_garment(
             est.attributes,
             est.model_revision,
         )
+        for rel, kind in ((proc_rel, "garment_proc"), (thumb_rel, "garment_thumb")):
+            if rel:
+                mime = "image/webp" if rel.endswith(".webp") else "image/png"
+                _register_media_row(conn, sess["user_id"], kind, rel, mime, 0, "")
         assert updated is not None
         return updated
 
 
 @app.patch("/api/garments/{garment_id}")
-def api_update_garment(garment_id: str, payload: GarmentUpdate) -> dict[str, Any]:
+def api_update_garment(garment_id: str, payload: GarmentUpdate, request: Request) -> dict[str, Any]:
     updates = payload.model_dump(exclude_unset=True)
     with db_session() as conn:
-        updated = update_garment(conn, garment_id, updates)
+        sess = require_auth(conn, request, verify_csrf=True)
+        updated = update_garment(conn, garment_id, updates, user_id=sess["user_id"])
         if not updated:
             raise HTTPException(status_code=404, detail="Garment not found.")
         return updated
 
 
 @app.delete("/api/garments/{garment_id}")
-def api_delete_garment(garment_id: str) -> dict[str, Any]:
+def api_delete_garment(garment_id: str, request: Request) -> dict[str, Any]:
     with db_session() as conn:
-        result = soft_delete_garment(conn, garment_id)
+        sess = require_auth(conn, request, verify_csrf=True)
+        result = soft_delete_garment(conn, garment_id, user_id=sess["user_id"])
         if not result:
             raise HTTPException(status_code=404, detail="Garment not found.")
     return result
 
 
 @app.post("/api/garments/{garment_id}/state", status_code=201)
-def api_add_state_event(garment_id: str, payload: GarmentStateEventCreate) -> dict[str, Any]:
+def api_add_state_event(garment_id: str, payload: GarmentStateEventCreate, request: Request) -> dict[str, Any]:
     with db_session() as conn:
+        sess = require_auth(conn, request, verify_csrf=True)
         ev = add_state_event(
             conn,
             garment_id,
@@ -510,6 +560,7 @@ def api_add_state_event(garment_id: str, payload: GarmentStateEventCreate) -> di
             effective_from=payload.effective_from,
             effective_until=payload.effective_until,
             note=payload.note,
+            user_id=sess["user_id"],
         )
         if not ev:
             raise HTTPException(status_code=404, detail="Garment not found.")
@@ -521,9 +572,10 @@ def api_add_state_event(garment_id: str, payload: GarmentStateEventCreate) -> di
 # Optional Personal Profile & Configurable Scoring Weights
 # ---------------------------------------------------------------------------
 @app.get("/api/profile")
-def api_get_profile() -> dict[str, Any]:
+def api_get_profile(request: Request) -> dict[str, Any]:
     with db_session() as conn:
-        r = conn.execute("SELECT * FROM user_profile WHERE id = 1").fetchone()
+        sess = require_auth(conn, request)
+        r = conn.execute("SELECT * FROM user_profile WHERE user_id = ?", (sess["user_id"],)).fetchone()
         return {
             "display_name": r["display_name"] or "",
             "height_cm": r["height_cm"],
@@ -543,9 +595,10 @@ def api_get_profile() -> dict[str, Any]:
 
 
 @app.put("/api/profile")
-def api_update_profile(payload: UserProfileIn) -> dict[str, Any]:
+def api_update_profile(payload: UserProfileIn, request: Request) -> dict[str, Any]:
     now = utc_now_iso()
     with db_session() as conn:
+        sess = require_auth(conn, request, verify_csrf=True)
         conn.execute(
             """UPDATE user_profile SET
                 display_name = ?,
@@ -562,7 +615,7 @@ def api_update_profile(payload: UserProfileIn) -> dict[str, Any]:
                 lifestyle_notes = ?,
                 theme = ?,
                 updated_at = ?
-               WHERE id = 1""",
+               WHERE user_id = ?""",
             (
                 payload.display_name,
                 payload.height_cm,
@@ -578,15 +631,17 @@ def api_update_profile(payload: UserProfileIn) -> dict[str, Any]:
                 payload.lifestyle_notes,
                 payload.theme,
                 now,
+                sess["user_id"],
             ),
         )
-    return api_get_profile()
+    return api_get_profile(request)
 
 
 @app.get("/api/scoring-config")
-def api_get_scoring_config() -> dict[str, Any]:
+def api_get_scoring_config(request: Request) -> dict[str, Any]:
     with db_session() as conn:
-        r = conn.execute("SELECT * FROM scoring_config WHERE id = 1").fetchone()
+        sess = require_auth(conn, request)
+        r = conn.execute("SELECT * FROM scoring_config WHERE user_id = ?", (sess["user_id"],)).fetchone()
         return {
             "weights": json.loads(r["weights_json"]),
             "diversity_lambda": float(r["diversity_lambda"]),
@@ -596,29 +651,27 @@ def api_get_scoring_config() -> dict[str, Any]:
 
 
 @app.put("/api/scoring-config")
-def api_update_scoring_config(payload: ScoringWeightsIn) -> dict[str, Any]:
+def api_update_scoring_config(payload: ScoringWeightsIn, request: Request) -> dict[str, Any]:
     weights = payload.as_dict()
     total = sum(weights.values())
     if total <= 0:
         raise HTTPException(status_code=400, detail="Weights must sum to a positive number.")
-    # Normalize cleanly to sum to 100
     norm = {k: round((v / total) * 100.0, 2) for k, v in weights.items()}
     now = utc_now_iso()
     with db_session() as conn:
+        sess = require_auth(conn, request, verify_csrf=True)
         conn.execute(
-            "UPDATE scoring_config SET weights_json = ?, diversity_lambda = ?, updated_at = ? WHERE id = 1",
-            (json.dumps(norm), payload.diversity_lambda, now),
+            "UPDATE scoring_config SET weights_json = ?, diversity_lambda = ?, updated_at = ? WHERE user_id = ?",
+            (json.dumps(norm), payload.diversity_lambda, now, sess["user_id"]),
         )
     return {"weights": norm, "diversity_lambda": payload.diversity_lambda, "updated_at": now}
 
 
-# ---------------------------------------------------------------------------
-# Recommendations, Colour Utility & Saved Outfits / History / Feedback
-# ---------------------------------------------------------------------------
 @app.post("/api/recommendations")
-def api_recommendations(ctx: OutfitContext) -> dict[str, Any]:
+def api_recommendations(ctx: OutfitContext, request: Request) -> dict[str, Any]:
     with db_session() as conn:
-        return generate_recommendations(conn, ctx.model_dump())
+        sess = require_auth(conn, request, verify_csrf=True)
+        return generate_recommendations(conn, ctx.model_dump(), user_id=sess["user_id"])
 
 
 @app.get("/api/colour/inspect")
@@ -681,12 +734,14 @@ def _serialize_outfit_row(conn, row) -> dict[str, Any]:
 
 @app.get("/api/outfits")
 def api_list_outfits(
+    request: Request,
     favourite_only: bool = Query(default=False),
     status: str = Query(default=""),
 ) -> dict[str, Any]:
     with db_session() as conn:
-        clauses = ["1=1"]
-        params: list[Any] = []
+        sess = require_auth(conn, request)
+        clauses = ["user_id = ?"]
+        params: list[Any] = [sess["user_id"]]
         if favourite_only:
             clauses.append("is_favourite = 1")
         if status:
@@ -701,18 +756,19 @@ def api_list_outfits(
 
 
 @app.post("/api/outfits", status_code=201)
-def api_save_outfit(payload: SavedOutfitCreate) -> dict[str, Any]:
+def api_save_outfit(payload: SavedOutfitCreate, request: Request) -> dict[str, Any]:
     oid = f"o_{uuid.uuid4().hex[:12]}"
     now = utc_now_iso()
     worn_at = now if payload.status == "worn" else None
 
     with db_session() as conn:
-        # Validate every garment exists
+        sess = require_auth(conn, request, verify_csrf=True)
+        uid = sess["user_id"]
         g_rows = {}
         for gid in payload.garment_ids:
             r = conn.execute(
-                "SELECT id, role FROM garments WHERE id = ? AND active_status != 'deleted'",
-                (gid,),
+                "SELECT id, role FROM garments WHERE id = ? AND user_id = ? AND active_status != 'deleted'",
+                (gid, uid),
             ).fetchone()
             if not r:
                 raise HTTPException(status_code=400, detail=f"Garment '{gid}' does not exist.")
@@ -720,11 +776,12 @@ def api_save_outfit(payload: SavedOutfitCreate) -> dict[str, Any]:
 
         conn.execute(
             """INSERT INTO outfits (
-                id, title, description, template, context_json, score_total, evidence_coverage,
+                id, user_id, title, description, template, context_json, score_total, evidence_coverage,
                 explanation_json, is_saved, is_favourite, status, worn_at, created_at, updated_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?, ?)""",
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?, ?)""",
             (
                 oid,
+                uid,
                 payload.title.strip(),
                 payload.description.strip(),
                 payload.template,
@@ -749,20 +806,21 @@ def api_save_outfit(payload: SavedOutfitCreate) -> dict[str, Any]:
         if payload.status == "worn":
             conn.execute(
                 """INSERT INTO outfit_feedback
-                   (outfit_id, garment_ids_json, occasion, feedback_type, reason, context_snapshot_json, is_undone, created_at)
-                   VALUES (?, ?, ?, 'worn', 'Logged worn', ?, 0, ?)""",
-                (oid, json.dumps(payload.garment_ids), payload.context.get("occasion", ""), json.dumps(payload.context), now),
+                   (user_id, outfit_id, garment_ids_json, occasion, feedback_type, reason, context_snapshot_json, is_undone, created_at)
+                   VALUES (?, ?, ?, ?, 'worn', 'Logged worn', ?, 0, ?)""",
+                (uid, oid, json.dumps(payload.garment_ids), payload.context.get("occasion", ""), json.dumps(payload.context), now),
             )
         saved = conn.execute("SELECT * FROM outfits WHERE id = ?", (oid,)).fetchone()
         return _serialize_outfit_row(conn, saved)
 
 
 @app.patch("/api/outfits/{outfit_id}")
-def api_update_outfit(outfit_id: str, payload: SavedOutfitUpdate) -> dict[str, Any]:
+def api_update_outfit(outfit_id: str, payload: SavedOutfitUpdate, request: Request) -> dict[str, Any]:
     now = utc_now_iso()
     updates = payload.model_dump(exclude_unset=True)
     with db_session() as conn:
-        row = conn.execute("SELECT * FROM outfits WHERE id = ?", (outfit_id,)).fetchone()
+        sess = require_auth(conn, request, verify_csrf=True)
+        row = conn.execute("SELECT * FROM outfits WHERE id = ? AND user_id = ?", (outfit_id, sess["user_id"])).fetchone()
         if not row:
             raise HTTPException(status_code=404, detail="Saved outfit not found.")
         sets = ["updated_at = ?"]
@@ -784,30 +842,33 @@ def api_update_outfit(outfit_id: str, payload: SavedOutfitUpdate) -> dict[str, A
                 params.append(now)
             elif updates["status"] != "worn" and row["status"] == "worn":
                 sets.append("worn_at = NULL")
-        params.append(outfit_id)
-        conn.execute(f"UPDATE outfits SET {', '.join(sets)} WHERE id = ?", params)
+        params.extend([outfit_id, sess["user_id"]])
+        conn.execute(f"UPDATE outfits SET {', '.join(sets)} WHERE id = ? AND user_id = ?", params)
         updated = conn.execute("SELECT * FROM outfits WHERE id = ?", (outfit_id,)).fetchone()
         return _serialize_outfit_row(conn, updated)
 
 
 @app.delete("/api/outfits/{outfit_id}")
-def api_delete_outfit(outfit_id: str) -> dict[str, Any]:
+def api_delete_outfit(outfit_id: str, request: Request) -> dict[str, Any]:
     with db_session() as conn:
-        cur = conn.execute("DELETE FROM outfits WHERE id = ?", (outfit_id,))
+        sess = require_auth(conn, request, verify_csrf=True)
+        cur = conn.execute("DELETE FROM outfits WHERE id = ? AND user_id = ?", (outfit_id, sess["user_id"]))
         if cur.rowcount == 0:
             raise HTTPException(status_code=404, detail="Saved outfit not found.")
     return {"deleted": True, "id": outfit_id}
 
 
 @app.post("/api/feedback", status_code=201)
-def api_create_feedback(payload: FeedbackCreate) -> dict[str, Any]:
+def api_create_feedback(payload: FeedbackCreate, request: Request) -> dict[str, Any]:
     now = utc_now_iso()
     with db_session() as conn:
+        sess = require_auth(conn, request, verify_csrf=True)
         cur = conn.execute(
             """INSERT INTO outfit_feedback
-               (outfit_id, garment_ids_json, occasion, feedback_type, reason, context_snapshot_json, is_undone, created_at)
-               VALUES (?, ?, ?, ?, ?, ?, 0, ?)""",
+               (user_id, outfit_id, garment_ids_json, occasion, feedback_type, reason, context_snapshot_json, is_undone, created_at)
+               VALUES (?, ?, ?, ?, ?, ?, ?, 0, ?)""",
             (
+                sess["user_id"],
                 payload.outfit_id,
                 json.dumps(payload.garment_ids),
                 payload.occasion,
@@ -822,11 +883,12 @@ def api_create_feedback(payload: FeedbackCreate) -> dict[str, Any]:
 
 
 @app.post("/api/feedback/{feedback_id}/undo")
-def api_undo_feedback(feedback_id: int) -> dict[str, Any]:
+def api_undo_feedback(feedback_id: int, request: Request) -> dict[str, Any]:
     with db_session() as conn:
+        sess = require_auth(conn, request, verify_csrf=True)
         cur = conn.execute(
-            "UPDATE outfit_feedback SET is_undone = 1 WHERE id = ?",
-            (feedback_id,),
+            "UPDATE outfit_feedback SET is_undone = 1 WHERE id = ? AND user_id = ?",
+            (feedback_id, sess["user_id"]),
         )
         if cur.rowcount == 0:
             raise HTTPException(status_code=404, detail="Feedback record not found.")
@@ -834,21 +896,21 @@ def api_undo_feedback(feedback_id: int) -> dict[str, Any]:
 
 
 @app.get("/api/feedback")
-def api_list_feedback() -> dict[str, Any]:
+def api_list_feedback(request: Request) -> dict[str, Any]:
     with db_session() as conn:
+        sess = require_auth(conn, request)
         rows = conn.execute(
-            "SELECT * FROM outfit_feedback WHERE is_undone = 0 ORDER BY id DESC LIMIT 50"
+            "SELECT * FROM outfit_feedback WHERE user_id = ? AND is_undone = 0 ORDER BY id DESC LIMIT 50",
+            (sess["user_id"],),
         ).fetchall()
     return {"items": [dict(r) for r in rows]}
 
 
-# ---------------------------------------------------------------------------
-# Optional Wishlist (never pushed automatically!)
-# ---------------------------------------------------------------------------
 @app.get("/api/wishlist")
-def api_list_wishlist() -> dict[str, Any]:
+def api_list_wishlist(request: Request) -> dict[str, Any]:
     with db_session() as conn:
-        rows = conn.execute("SELECT * FROM wishlist_items ORDER BY is_acquired ASC, created_at DESC").fetchall()
+        sess = require_auth(conn, request)
+        rows = conn.execute("SELECT * FROM wishlist_items WHERE user_id = ? ORDER BY is_acquired ASC, created_at DESC", (sess["user_id"],)).fetchall()
         items = [
             {
                 **dict(r),
@@ -861,16 +923,18 @@ def api_list_wishlist() -> dict[str, Any]:
 
 
 @app.post("/api/wishlist", status_code=201)
-def api_add_wishlist(payload: WishlistItemCreate) -> dict[str, Any]:
+def api_add_wishlist(payload: WishlistItemCreate, request: Request) -> dict[str, Any]:
     wid = f"w_{uuid.uuid4().hex[:10]}"
     now = utc_now_iso()
     with db_session() as conn:
+        sess = require_auth(conn, request, verify_csrf=True)
         conn.execute(
             """INSERT INTO wishlist_items
-               (id, role_category, description, suggested_colours_json, occasion, reason, priority, is_acquired, created_at)
-               VALUES (?, ?, ?, ?, ?, ?, ?, 0, ?)""",
+               (id, user_id, role_category, description, suggested_colours_json, occasion, reason, priority, is_acquired, created_at)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0, ?)""",
             (
                 wid,
+                sess["user_id"],
                 payload.role_category,
                 payload.description,
                 json.dumps(payload.suggested_colours),
@@ -889,10 +953,11 @@ def api_add_wishlist(payload: WishlistItemCreate) -> dict[str, Any]:
 
 
 @app.patch("/api/wishlist/{item_id}")
-def api_update_wishlist(item_id: str, payload: WishlistItemUpdate) -> dict[str, Any]:
+def api_update_wishlist(item_id: str, payload: WishlistItemUpdate, request: Request) -> dict[str, Any]:
     updates = payload.model_dump(exclude_unset=True)
     with db_session() as conn:
-        row = conn.execute("SELECT * FROM wishlist_items WHERE id = ?", (item_id,)).fetchone()
+        sess = require_auth(conn, request, verify_csrf=True)
+        row = conn.execute("SELECT * FROM wishlist_items WHERE id = ? AND user_id = ?", (item_id, sess["user_id"])).fetchone()
         if not row:
             raise HTTPException(status_code=404, detail="Wishlist item not found.")
         sets = []
@@ -907,8 +972,8 @@ def api_update_wishlist(item_id: str, payload: WishlistItemUpdate) -> dict[str, 
             sets.append("description = ?")
             params.append(updates["description"])
         if sets:
-            params.append(item_id)
-            conn.execute(f"UPDATE wishlist_items SET {', '.join(sets)} WHERE id = ?", params)
+            params.extend([item_id, sess["user_id"]])
+            conn.execute(f"UPDATE wishlist_items SET {', '.join(sets)} WHERE id = ? AND user_id = ?", params)
         r = conn.execute("SELECT * FROM wishlist_items WHERE id = ?", (item_id,)).fetchone()
     return {
         **dict(r),
@@ -918,25 +983,25 @@ def api_update_wishlist(item_id: str, payload: WishlistItemUpdate) -> dict[str, 
 
 
 @app.delete("/api/wishlist/{item_id}")
-def api_delete_wishlist(item_id: str) -> dict[str, Any]:
+def api_delete_wishlist(item_id: str, request: Request) -> dict[str, Any]:
     with db_session() as conn:
-        cur = conn.execute("DELETE FROM wishlist_items WHERE id = ?", (item_id,))
+        sess = require_auth(conn, request, verify_csrf=True)
+        cur = conn.execute("DELETE FROM wishlist_items WHERE id = ? AND user_id = ?", (item_id, sess["user_id"]))
         if cur.rowcount == 0:
             raise HTTPException(status_code=404, detail="Wishlist item not found.")
     return {"deleted": True, "id": item_id}
 
 
-# ---------------------------------------------------------------------------
-# Weekly Planner
-# ---------------------------------------------------------------------------
 @app.get("/api/planner")
 def api_list_planner(
+    request: Request,
     start: str = Query(default=""),
     end: str = Query(default=""),
 ) -> dict[str, Any]:
     with db_session() as conn:
-        clauses = ["1=1"]
-        params: list[Any] = []
+        sess = require_auth(conn, request)
+        clauses = ["user_id = ?"]
+        params: list[Any] = [sess["user_id"]]
         if start:
             clauses.append("plan_date >= ?")
             params.append(start)
@@ -951,7 +1016,7 @@ def api_list_planner(
         for r in rows:
             outfit_obj = None
             if r["outfit_id"]:
-                o_row = conn.execute("SELECT * FROM outfits WHERE id = ?", (r["outfit_id"],)).fetchone()
+                o_row = conn.execute("SELECT * FROM outfits WHERE id = ? AND user_id = ?", (r["outfit_id"], sess["user_id"])).fetchone()
                 if o_row:
                     outfit_obj = _serialize_outfit_row(conn, o_row)
             items.append(
@@ -967,26 +1032,28 @@ def api_list_planner(
 
 
 @app.put("/api/planner/{plan_date}")
-def api_upsert_planner(plan_date: str, payload: PlannerEntryUpsert) -> dict[str, Any]:
+def api_upsert_planner(plan_date: str, payload: PlannerEntryUpsert, request: Request) -> dict[str, Any]:
     now = utc_now_iso()
     with db_session() as conn:
+        sess = require_auth(conn, request, verify_csrf=True)
+        uid = sess["user_id"]
         if payload.outfit_id:
-            ok = conn.execute("SELECT 1 FROM outfits WHERE id = ?", (payload.outfit_id,)).fetchone()
+            ok = conn.execute("SELECT 1 FROM outfits WHERE id = ? AND user_id = ?", (payload.outfit_id, uid)).fetchone()
             if not ok:
                 raise HTTPException(status_code=400, detail="Outfit not found.")
         conn.execute(
-            """INSERT INTO planner_entries (plan_date, outfit_id, note, updated_at)
-               VALUES (?, ?, ?, ?)
-               ON CONFLICT(plan_date) DO UPDATE SET
+            """INSERT INTO planner_entries (user_id, plan_date, outfit_id, note, updated_at)
+               VALUES (?, ?, ?, ?, ?)
+               ON CONFLICT(user_id, plan_date) DO UPDATE SET
                    outfit_id = excluded.outfit_id,
                    note = excluded.note,
                    updated_at = excluded.updated_at""",
-            (plan_date, payload.outfit_id, payload.note.strip(), now),
+            (uid, plan_date, payload.outfit_id, payload.note.strip(), now),
         )
-        r = conn.execute("SELECT * FROM planner_entries WHERE plan_date = ?", (plan_date,)).fetchone()
+        r = conn.execute("SELECT * FROM planner_entries WHERE user_id = ? AND plan_date = ?", (uid, plan_date)).fetchone()
         outfit_obj = None
         if r["outfit_id"]:
-            o_row = conn.execute("SELECT * FROM outfits WHERE id = ?", (r["outfit_id"],)).fetchone()
+            o_row = conn.execute("SELECT * FROM outfits WHERE id = ? AND user_id = ?", (r["outfit_id"], uid)).fetchone()
             if o_row:
                 outfit_obj = _serialize_outfit_row(conn, o_row)
         return {
@@ -999,27 +1066,27 @@ def api_upsert_planner(plan_date: str, payload: PlannerEntryUpsert) -> dict[str,
 
 
 @app.delete("/api/planner/{plan_date}")
-def api_delete_planner(plan_date: str) -> dict[str, Any]:
+def api_delete_planner(plan_date: str, request: Request) -> dict[str, Any]:
     with db_session() as conn:
-        cur = conn.execute("DELETE FROM planner_entries WHERE plan_date = ?", (plan_date,))
+        sess = require_auth(conn, request, verify_csrf=True)
+        cur = conn.execute("DELETE FROM planner_entries WHERE user_id = ? AND plan_date = ?", (sess["user_id"], plan_date))
         if cur.rowcount == 0:
             raise HTTPException(status_code=404, detail="Planner entry not found.")
     return {"deleted": True, "plan_date": plan_date}
 
 
-# ---------------------------------------------------------------------------
-# Starter Sample Loader, Exports (JSON & ZIP w/ Images), & Selective Erase
-# ---------------------------------------------------------------------------
 @app.post("/api/seed-sample")
-def api_seed_sample() -> dict[str, Any]:
+def api_seed_sample(request: Request) -> dict[str, Any]:
     with db_session() as conn:
-        return load_sample_wardrobe(conn)
+        sess = require_auth(conn, request, verify_csrf=True)
+        return load_sample_wardrobe(conn, user_id=sess["user_id"])
 
 
 @app.get("/api/export")
-def api_export_backup() -> JSONResponse:
+def api_export_backup(request: Request) -> JSONResponse:
     with db_session() as conn:
-        manifest = export_wardrobe_manifest(conn)
+        sess = require_auth(conn, request)
+        manifest = export_wardrobe_manifest(conn, user_id=sess["user_id"])
     return JSONResponse(
         content=manifest,
         headers={"Content-Disposition": 'attachment; filename="wardrove_backup.json"'},
@@ -1027,9 +1094,10 @@ def api_export_backup() -> JSONResponse:
 
 
 @app.get("/api/export/zip")
-def api_export_zip() -> Response:
+def api_export_zip(request: Request) -> Response:
     with db_session() as conn:
-        zip_bytes = export_wardrobe_zip_bytes(conn)
+        sess = require_auth(conn, request)
+        zip_bytes = export_wardrobe_zip_bytes(conn, user_id=sess["user_id"])
     return Response(
         content=zip_bytes,
         media_type="application/zip",
@@ -1038,12 +1106,14 @@ def api_export_zip() -> Response:
 
 
 @app.post("/api/erase/preview")
-def api_erase_preview(payload: EraseSelection) -> dict[str, Any]:
+def api_erase_preview(payload: EraseSelection, request: Request) -> dict[str, Any]:
     with db_session() as conn:
-        return preview_erase(conn, payload.model_dump())
+        sess = require_auth(conn, request, verify_csrf=True)
+        return preview_erase(conn, payload.model_dump(), user_id=sess["user_id"])
 
 
 @app.post("/api/erase")
-def api_erase_execute(payload: EraseExecuteRequest) -> dict[str, Any]:
+def api_erase_execute(payload: EraseExecuteRequest, request: Request) -> dict[str, Any]:
     with db_session() as conn:
-        return execute_erase(conn, payload.model_dump())
+        sess = require_auth(conn, request, verify_csrf=True)
+        return execute_erase(conn, payload.model_dump(), user_id=sess["user_id"])

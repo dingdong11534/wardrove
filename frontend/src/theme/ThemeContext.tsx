@@ -1,5 +1,6 @@
 import React, { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
 import type { Garment } from "../types";
+import { useMotionLevel } from "../context/MotionContext";
 import {
   deriveThemeFromColors,
   garmentToColorInputs,
@@ -76,6 +77,7 @@ export const LivingThemeProvider: React.FC<{
   mode: AppThemeMode;
   children: React.ReactNode;
 }> = ({ mode, children }) => {
+  const { allowColorChanges } = useMotionLevel();
   const [colorFollows, setColorFollowsState] = useState<boolean>(() => {
     try {
       const saved = window.localStorage.getItem(LS_FOLLOW);
@@ -237,9 +239,9 @@ export const LivingThemeProvider: React.FC<{
   const winning = dragLayer ?? handLayer ?? activeLayer ?? savedLayer ?? debouncedAmbient;
 
   const tokens = useMemo(() => {
-    const effectiveStrength = colorFollows && winning ? strength : 0;
+    const effectiveStrength = colorFollows && allowColorChanges && winning ? strength : 0;
     return deriveThemeFromColors(winning?.inputs ?? [], mode, effectiveStrength);
-  }, [colorFollows, winning, mode, strength]);
+  }, [colorFollows, allowColorChanges, winning, mode, strength]);
 
   useEffect(() => {
     applyTokensToRoot(tokens);

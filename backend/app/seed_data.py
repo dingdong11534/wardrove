@@ -319,12 +319,21 @@ SAMPLE_ITEMS: list[dict[str, Any]] = [
 ]
 
 
-def load_sample_wardrobe(conn: sqlite3.Connection) -> dict[str, Any]:
-    """Insert sample starter items if not already loaded (idempotent by name check)."""
-    existing_names = {
-        r["name"]
-        for r in conn.execute("SELECT name FROM garments WHERE active_status != 'deleted'").fetchall()
-    }
+def load_sample_wardrobe(conn: sqlite3.Connection, user_id: str | None = None) -> dict[str, Any]:
+    """Insert sample starter items if not already loaded (idempotent by name check per user)."""
+    if user_id:
+        existing_names = {
+            r["name"]
+            for r in conn.execute(
+                "SELECT name FROM garments WHERE user_id = ? AND active_status != 'deleted'",
+                (user_id,),
+            ).fetchall()
+        }
+    else:
+        existing_names = {
+            r["name"]
+            for r in conn.execute("SELECT name FROM garments WHERE active_status != 'deleted'").fetchall()
+        }
     created: list[dict[str, Any]] = []
     for spec in SAMPLE_ITEMS:
         if spec["name"] in existing_names:
@@ -352,7 +361,19 @@ def load_sample_wardrobe(conn: sqlite3.Connection) -> dict[str, Any]:
                 "fabric", "texture", "fit", "formality", "occasions",
                 "seasons", "is_closed_footwear", "rain_friendly",
             },
+            user_id=user_id,
         )
+        if user_id:
+            from .database import utc_now_iso
+            now = utc_now_iso()
+            for rel, kind in ((proc_rel, "garment_proc"), (thumb_rel, "garment_thumb")):
+                aid = f"m_{uuid.uuid4().hex[:18]}"
+                conn.execute(
+                    """INSERT OR IGNORE INTO media_assets
+                       (id, user_id, kind, storage_key, mime_type, byte_size, sha256, created_at)
+                       VALUES (?, ?, ?, ?, 'image/png', 0, '', ?)""",
+                    (aid, user_id, kind, rel, now),
+                )
         created.append(g)
 
     # Set no artificial laundry locks by default so everything is immediately usable

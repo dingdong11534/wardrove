@@ -44,6 +44,12 @@ def client():
         db_file.unlink()
     init_db(db_file)
     with TestClient(app) as c:
+        r = c.post(
+            "/api/auth/signup",
+            json={"email": "owner2@example.com", "password": "TestPassword123!", "display_name": "Owner2", "claim_existing": False},
+        )
+        assert r.status_code == 201, r.text
+        c.headers.update({"X-CSRF-Token": r.json()["user"]["csrf_token"]})
         yield c
 
 
