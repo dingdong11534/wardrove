@@ -655,7 +655,9 @@ export const MotionLabScreen: React.FC<Props> = ({ garments, onThemeChange, them
               <WardrobeRail
                 garments={sampleGarments}
                 favourites={favs}
-                onOpenItem={() => {}}
+                pickedIds={new Set()}
+                onPickItem={() => {}}
+                onOpenDetails={() => {}}
                 onToggleFavourite={(id) => setFavs((p) => ({ ...p, [id]: !p[id] }))}
               />
               <OutfitMixer garments={garments} onApplyCombination={() => {}} />

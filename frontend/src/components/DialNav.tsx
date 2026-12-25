@@ -1,8 +1,16 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
-import { AnimatePresence, motion } from "motion/react";
+import { AnimatePresence, motion, useAnimationControls, useMotionValue, animate } from "motion/react";
 import { Calendar, Move, Plus, Settings, Shirt, Sun, X } from "lucide-react";
-import { BASE_SPRINGS, ENTER_EASE, scaleSpring, useMotionScale, useReducedMotionPref } from "../motion";
+import {
+  BASE_DURATIONS,
+  BASE_SPRINGS,
+  ENTER_EASE,
+  scaleDuration,
+  scaleSpring,
+  useMotionScale,
+  useReducedMotionPref,
+} from "../motion";
 import { useMagnetic } from "./Magnetic";
 
 export type AppScreen =
@@ -16,10 +24,11 @@ export type AppScreen =
   | "lab";
 
 export type DialSide = "left" | "right";
+export type DialState = "closed" | "opening" | "open" | "closing" | "dragging";
 
 export interface DialPosition {
   side: DialSide;
-  yRatio: number; // 0..1 relative to viewport height (clamped inside safe margins)
+  yRatio: number; // 0..1 relative to viewport height
 }
 
 export const SCREEN_ORDER: Record<AppScreen, number> = {
@@ -33,20 +42,18 @@ export const SCREEN_ORDER: Record<AppScreen, number> = {
   lab: 5,
 };
 
-const ANGLE_STEP = 28; // 28 degrees between adjacent items so all stay on screen
+const ANGLE_STEP = 28;
 const DRAG_THRESHOLD_PX = 8;
-const CLOSE_DELAY_MS = 300;
 const EDGE_MARGIN_TOP = 88;
 const EDGE_MARGIN_BOTTOM = 88;
 const LS_DIAL_POS = "wardrobe-dial-pos";
 const LS_DIAL_LEGACY_SIDE = "wardrobe-dial-side";
-const LS_DIAL_MIGRATED = "wardrobe-dial-migrated-v2";
+const LS_DIAL_MIGRATED = "wardrobe-dial-migrated-v3";
 
 export const DEFAULT_DIAL_POS: DialPosition = { side: "left", yRatio: 0.5 };
 
 export function loadDialPosition(): DialPosition {
   try {
-    // One-time migration: old code defaulted to "right"; reset once to "left"
     if (window.localStorage.getItem(LS_DIAL_MIGRATED) !== "1") {
       window.localStorage.removeItem(LS_DIAL_LEGACY_SIDE);
       window.localStorage.setItem(LS_DIAL_POS, JSON.stringify(DEFAULT_DIAL_POS));
@@ -106,6 +113,14 @@ interface DialNavProps {
   embedded?: boolean;
 }
 
+/**
+ * DialNav with explicit state machine (closed | opening | open | closing | dragging):
+ * - Root .dial-dock is a 0x0 fixed anchor (NOT a flex row). Both tag grip and arc panel
+ *   are absolutely positioned on that same anchor so neither ever pushes or resizes the other.
+ * - One fixed hover region per state eliminates edge flicker completely.
+ * - Closing panel has pointer-events: none immediately.
+ * - Swing tag grip stays grabbable in EVERY state (including open) and never remounts.
+ */
 export const DialNav: React.FC<DialNavProps> = ({
   activeScreen,
   dialPos,
@@ -115,21 +130,33 @@ export const DialNav: React.FC<DialNavProps> = ({
 }) => {
   const scale = useMotionScale();
   const reduced = useReducedMotionPref();
-  const [open, setOpen] = useState(embedded);
+  const [dialState, setDialState] = useState<DialState>(embedded ? "open" : "closed");
   const [movingMode, setMovingMode] = useState(false);
-  const [dragging, setDragging] = useState(false);
-  const [dragXY, setDragXY] = useState<{ x: number; y: number } | null>(null);
-  const [swayKey, setSwayKey] = useState(0);
   const [vw, setVw] = useState(() => (typeof window !== "undefined" ? window.innerWidth : 1280));
   const [vh, setVh] = useState(() => (typeof window !== "undefined" ? window.innerHeight : 800));
 
+  const dockX = useMotionValue(dialPos.side === "right" ? vw : 0);
+  const dockY = useMotionValue(clampY(dialPos.yRatio * vh, vh));
+  const swayControls = useAnimationControls();
+
   const rootRef = useRef<HTMLDivElement>(null);
   const openTimerRef = useRef<number | null>(null);
+  const stateTimerRef = useRef<number | null>(null);
   const closeTimerRef = useRef<number | null>(null);
-  const pointerDownRef = useRef<{ x: number; y: number; type: string; moved: boolean } | null>(null);
-  const openedAtRef = useRef(0);
+  const pointerDownRef = useRef<{
+    id: number;
+    startX: number;
+    startY: number;
+    type: string;
+    moved: boolean;
+    wasOpen: boolean;
+  } | null>(null);
+  const openedByTouchAtRef = useRef(0);
 
-  const hubMag = useMagnetic(!open || embedded || dragging);
+  const isExpanded = dialState === "opening" || dialState === "open";
+  const isPanelVisible = embedded || dialState === "opening" || dialState === "open" || dialState === "closing";
+
+  const hubMag = useMagnetic(!isExpanded || embedded);
 
   const highlightId =
     activeScreen === "item" || activeScreen === "builder" ? "wardrobe" : activeScreen;
@@ -140,36 +167,71 @@ export const DialNav: React.FC<DialNavProps> = ({
   const currentEntry = NAV_ITEMS[activeIdx];
   const CurrentIcon = currentEntry.Icon;
 
-  const cancelOpenTimer = useCallback(() => {
+  const clearTimers = useCallback(() => {
     if (openTimerRef.current !== null) {
       window.clearTimeout(openTimerRef.current);
       openTimerRef.current = null;
     }
-  }, []);
-
-  const cancelCloseTimer = useCallback(() => {
     if (closeTimerRef.current !== null) {
       window.clearTimeout(closeTimerRef.current);
       closeTimerRef.current = null;
     }
+    if (stateTimerRef.current !== null) {
+      window.clearTimeout(stateTimerRef.current);
+      stateTimerRef.current = null;
+    }
   }, []);
 
-  const scheduleClose = useCallback(() => {
-    if (embedded || movingMode) return;
-    cancelOpenTimer();
-    cancelCloseTimer();
-    closeTimerRef.current = window.setTimeout(() => {
-      setOpen(false);
-      closeTimerRef.current = null;
-    }, CLOSE_DELAY_MS);
-  }, [embedded, movingMode, cancelOpenTimer, cancelCloseTimer]);
+  const beginOpen = useCallback(
+    (fromTouch = false) => {
+      if (embedded) return;
+      clearTimers();
+      if (fromTouch) openedByTouchAtRef.current = Date.now();
+      setDialState("opening");
+      stateTimerRef.current = window.setTimeout(() => {
+        setDialState((cur) => (cur === "opening" ? "open" : cur));
+        stateTimerRef.current = null;
+      }, scaleDuration(BASE_DURATIONS.dialUnroll, scale) * 1000);
+    },
+    [embedded, clearTimers, scale]
+  );
 
-  useEffect(() => () => {
-    cancelOpenTimer();
-    cancelCloseTimer();
-  }, [cancelOpenTimer, cancelCloseTimer]);
+  const beginClose = useCallback(
+    (immediate = false) => {
+      if (embedded || movingMode) return;
+      clearTimers();
+      const run = () => {
+        setDialState((cur) => (cur === "closed" || cur === "dragging" ? cur : "closing"));
+        stateTimerRef.current = window.setTimeout(() => {
+          setDialState((cur) => (cur === "closing" ? "closed" : cur));
+          stateTimerRef.current = null;
+        }, scaleDuration(BASE_DURATIONS.dialUnroll * 0.85, scale) * 1000);
+      };
+      if (immediate) {
+        run();
+      } else {
+        closeTimerRef.current = window.setTimeout(run, BASE_DURATIONS.dialCloseDelayMs);
+      }
+    },
+    [embedded, movingMode, clearTimers, scale]
+  );
 
-  // Re-clamp on resize so the dial always stays inside screen + safe areas
+  useEffect(() => () => clearTimers(), [clearTimers]);
+
+  // Keep dock MotionValues smoothly synced with persisted edge & viewport resize
+  useEffect(() => {
+    if (embedded || dialState === "dragging") return;
+    const targetX = dialPos.side === "right" ? vw : 0;
+    const targetY = clampY(dialPos.yRatio * vh, vh);
+    if (reduced) {
+      dockX.set(targetX);
+      dockY.set(targetY);
+    } else {
+      animate(dockX, targetX, scaleSpring(BASE_SPRINGS.dialSnap, scale));
+      animate(dockY, targetY, scaleSpring(BASE_SPRINGS.dialSnap, scale));
+    }
+  }, [dialPos.side, dialPos.yRatio, vw, vh, embedded, dialState, reduced, scale, dockX, dockY]);
+
   useEffect(() => {
     const onResize = () => {
       setVw(window.innerWidth);
@@ -179,18 +241,20 @@ export const DialNav: React.FC<DialNavProps> = ({
     return () => window.removeEventListener("resize", onResize);
   }, []);
 
-  // Outside click / tap and Escape close the dial
+  // Outside tap/click and Escape close smoothly
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (e.key === "Escape") {
         setMovingMode(false);
-        if (!embedded) setOpen(false);
+        if (!embedded) beginClose(true);
       }
     };
     const onDown = (e: PointerEvent) => {
       if (rootRef.current && !rootRef.current.contains(e.target as Node)) {
+        // Guard against synthesized touch events hitting right after a tap opens the dial
+        if (Date.now() - openedByTouchAtRef.current < 260) return;
         setMovingMode(false);
-        if (!embedded) setOpen(false);
+        if (!embedded) beginClose(true);
       }
     };
     window.addEventListener("keydown", onKey);
@@ -199,7 +263,19 @@ export const DialNav: React.FC<DialNavProps> = ({
       window.removeEventListener("keydown", onKey);
       window.removeEventListener("pointerdown", onDown);
     };
-  }, [embedded]);
+  }, [embedded, beginClose]);
+
+  const playDropSway = useCallback(
+    (side: DialSide) => {
+      if (reduced) return;
+      const sign = side === "left" ? 1 : -1;
+      void swayControls.start({
+        rotate: [0, sign * 12, sign * -7.5, sign * 3.5, 0],
+        transition: { duration: scaleDuration(BASE_DURATIONS.sway, scale), ease: ENTER_EASE },
+      });
+    },
+    [reduced, swayControls, scale]
+  );
 
   const navigateWithDirection = (next: AppScreen) => {
     const curOrder = SCREEN_ORDER[activeScreen] ?? 0;
@@ -216,7 +292,7 @@ export const DialNav: React.FC<DialNavProps> = ({
   };
 
   const handleWheel = (e: React.WheelEvent) => {
-    if (!open || Math.abs(e.deltaY) < 8) return;
+    if (!isExpanded || Math.abs(e.deltaY) < 8) return;
     e.preventDefault();
     stepIndex(e.deltaY > 0 ? 1 : -1);
   };
@@ -227,11 +303,11 @@ export const DialNav: React.FC<DialNavProps> = ({
       if (e.key === "ArrowLeft") {
         e.preventDefault();
         onDialPosChange({ ...dialPos, side: "left" });
-        setSwayKey((k) => k + 1);
+        playDropSway("left");
       } else if (e.key === "ArrowRight") {
         e.preventDefault();
         onDialPosChange({ ...dialPos, side: "right" });
-        setSwayKey((k) => k + 1);
+        playDropSway("right");
       } else if (e.key === "ArrowUp") {
         e.preventDefault();
         onDialPosChange({ ...dialPos, yRatio: clampY(curY - 36, vh) / vh });
@@ -254,320 +330,384 @@ export const DialNav: React.FC<DialNavProps> = ({
     }
   };
 
-  // Drag anywhere (>8px threshold) vs short press (<=8px opens/toggles dial)
-  const onHandlePointerDown = (e: React.PointerEvent<HTMLButtonElement>) => {
+  // Hover logic lives on ONE fixed region whose shape strictly matches the current state
+  const handleHoverEnter = () => {
+    if (embedded || pointerDownRef.current || dialState === "dragging") return;
+    if (!window.matchMedia("(hover: hover) and (pointer: fine)").matches) return;
+    if (closeTimerRef.current !== null) {
+      window.clearTimeout(closeTimerRef.current);
+      closeTimerRef.current = null;
+    }
+    if (dialState === "closing") {
+      beginOpen(false);
+      return;
+    }
+    if (dialState === "closed") {
+      if (openTimerRef.current !== null) window.clearTimeout(openTimerRef.current);
+      openTimerRef.current = window.setTimeout(() => {
+        if (!pointerDownRef.current) beginOpen(false);
+        openTimerRef.current = null;
+      }, BASE_DURATIONS.dialHoverOpenMs);
+    }
+  };
+
+  const handleHoverLeave = () => {
+    if (embedded || pointerDownRef.current || dialState === "dragging") return;
+    if (!window.matchMedia("(hover: hover) and (pointer: fine)").matches) return;
+    if (openTimerRef.current !== null) {
+      window.clearTimeout(openTimerRef.current);
+      openTimerRef.current = null;
+    }
+    if (dialState === "opening" || dialState === "open") {
+      beginClose(false);
+    }
+  };
+
+  // Always-grabbable grip handlers (works in EVERY state, including open and after 500ms hover rest!)
+  const onGripPointerDown = (e: React.PointerEvent<HTMLButtonElement>) => {
     if (embedded) return;
-    cancelOpenTimer();
-    cancelCloseTimer();
+    clearTimers();
+    e.stopPropagation();
     e.currentTarget.setPointerCapture?.(e.pointerId);
     pointerDownRef.current = {
-      x: e.clientX,
-      y: e.clientY,
+      id: e.pointerId,
+      startX: e.clientX,
+      startY: e.clientY,
       type: e.pointerType,
       moved: false,
+      wasOpen: dialState === "opening" || dialState === "open",
     };
   };
 
-  const onHandlePointerMove = (e: React.PointerEvent<HTMLButtonElement>) => {
+  const onGripPointerMove = (e: React.PointerEvent<HTMLButtonElement>) => {
     const start = pointerDownRef.current;
-    if (!start || embedded) return;
-    const dist = Math.hypot(e.clientX - start.x, e.clientY - start.y);
+    if (!start || start.id !== e.pointerId || embedded) return;
+    const dist = Math.hypot(e.clientX - start.startX, e.clientY - start.startY);
     if (!start.moved && dist > DRAG_THRESHOLD_PX) {
       start.moved = true;
-      setDragging(true);
-      setOpen(false);
+      clearTimers();
+      setDialState("dragging");
+      setMovingMode(false);
     }
     if (start.moved) {
-      setDragXY({ x: e.clientX, y: clampY(e.clientY, vh) });
+      dockX.set(Math.max(16, Math.min(vw - 16, e.clientX)));
+      dockY.set(clampY(e.clientY, vh));
     }
   };
 
-  const onHandlePointerUp = (e: React.PointerEvent<HTMLButtonElement>) => {
+  const onGripPointerUp = (e: React.PointerEvent<HTMLButtonElement>) => {
     const start = pointerDownRef.current;
     pointerDownRef.current = null;
-    if (!start || embedded) return;
+    if (!start || start.id !== e.pointerId || embedded) return;
     e.currentTarget.releasePointerCapture?.(e.pointerId);
 
     if (start.moved) {
       const nextSide: DialSide = e.clientX < vw / 2 ? "left" : "right";
-      const nextYRatio = clampY(e.clientY, vh) / Math.max(1, vh);
-      onDialPosChange({ side: nextSide, yRatio: nextYRatio });
-      setDragging(false);
-      setDragXY(null);
-      setSwayKey((k) => k + 1); // single pendulum sway on drop
+      const nextY = clampY(e.clientY, vh);
+      const nextPos: DialPosition = { side: nextSide, yRatio: nextY / Math.max(1, vh) };
+      setDialState("closed");
+      onDialPosChange(nextPos);
+      // Spring smoothly to the nearest edge without jumping
+      animate(dockX, nextSide === "right" ? vw : 0, scaleSpring(BASE_SPRINGS.dialSnap, scale));
+      animate(dockY, nextY, scaleSpring(BASE_SPRINGS.dialSnap, scale));
+      playDropSway(nextSide);
       return;
     }
 
-    // Short press toggles open/closed cleanly (only guard synthetic clicks on touch)
+    // Short press toggles open/closed cleanly (suppress synthetic click on newly opened items for touch)
     e.preventDefault();
-    const isTouch = e.pointerType === "touch";
-    setOpen((v) => {
-      if (!v && isTouch) openedAtRef.current = Date.now();
-      return !v;
-    });
+    if (start.wasOpen) {
+      beginClose(true);
+    } else {
+      beginOpen(start.type === "touch");
+    }
   };
 
   const side: DialSide = embedded ? "left" : dialPos.side;
   const sideIsLeft = side === "left";
-  const clampedY = clampY(dialPos.yRatio * vh, vh);
   const compactPhone = vw < 768;
   const arcRadius = compactPhone ? 132 : 168;
-  const spring = scaleSpring(BASE_SPRINGS.dial, scale);
+  const discW = compactPhone ? 196 : 228;
+  const discH = compactPhone ? 324 : 380;
+  const originPct = sideIsLeft ? "0% 50%" : "100% 50%";
 
-  // Wrapper anchored strictly on edge at clampedY (or cursor while dragging)
-  const wrapperStyle: React.CSSProperties = embedded
-    ? { position: "relative" }
-    : dragging && dragXY
-      ? {
-          position: "fixed",
-          left: dragXY.x,
-          top: dragXY.y,
-          transform: "translate(-50%, -50%)",
-          right: "auto",
-        }
-      : {
-          position: "fixed",
-          top: clampedY,
-          left: sideIsLeft ? 0 : "auto",
-          right: sideIsLeft ? "auto" : 0,
-          transform: "translateY(-50%)",
-        };
+  const spring = scaleSpring(BASE_SPRINGS.dial, scale);
+  const unrollDur = scaleDuration(BASE_DURATIONS.dialUnroll, scale);
 
   return (
-    <div
+    <motion.div
       ref={rootRef}
-      style={wrapperStyle}
+      data-dial-state={dialState}
+      data-dial-side={side}
+      style={
+        embedded
+          ? { position: "relative" }
+          : { position: "fixed", left: 0, top: 0, x: dockX, y: dockY, width: 0, height: 0 }
+      }
       className={
         embedded
           ? "dial-embedded-wrap"
-          : `dial-dock dial-side-${side} ${open ? "is-open" : "is-closed"} ${dragging ? "is-dragging" : ""} ${movingMode ? "is-moving" : ""}`
+          : `dial-dock dial-side-${side} state-${dialState} ${movingMode ? "is-moving" : ""}`
       }
-      onMouseEnter={() => {
-        if (embedded || dragging) return;
-        if (window.matchMedia("(hover: hover) and (pointer: fine)").matches) {
-          cancelCloseTimer();
-          cancelOpenTimer();
-          openTimerRef.current = window.setTimeout(() => {
-            if (!pointerDownRef.current) setOpen(true);
-            openTimerRef.current = null;
-          }, 140);
-        }
-      }}
-      onMouseLeave={() => {
-        if (!embedded && !dragging && window.matchMedia("(hover: hover) and (pointer: fine)").matches) {
-          scheduleClose();
-        }
-      }}
       onFocus={() => {
-        // Skip focus-open while a pointer tap/drag is already handling the toggle
-        if (!embedded && !dragging && !pointerDownRef.current) {
-          cancelCloseTimer();
-          setOpen(true);
+        if (!embedded && !pointerDownRef.current && dialState === "closed") {
+          beginOpen(false);
         }
       }}
       onBlur={(e) => {
+        if (Date.now() - openedByTouchAtRef.current < 260) return;
         if (!embedded && !e.currentTarget.contains(e.relatedTarget as Node)) {
           setMovingMode(false);
-          scheduleClose();
+          beginClose(false);
         }
       }}
       onKeyDown={handleKeyDown}
       onWheel={handleWheel}
     >
-      {/* Screen reader status during keyboard Move dial mode */}
       {movingMode && (
         <span className="sr-only" role="status">
           Moving dial. Use arrow keys to switch edge or adjust height, Enter to drop.
         </span>
       )}
 
-      {/* Touch outside scrim portaled to body so parent transform never clips fixed inset */}
-      {!embedded &&
-        open &&
-        compactPhone &&
-        typeof document !== "undefined" &&
-        createPortal(
-          <AnimatePresence>
-            <motion.div
-              key="dial-scrim"
-              className="dial-mobile-scrim"
-              style={{ zIndex: 54 }}
-              initial={{ opacity: 0 }}
-              animate={{ opacity: 1 }}
-              exit={{ opacity: 0 }}
-              transition={{ duration: 0.16, ease: ENTER_EASE }}
-              onClick={() => {
-                setMovingMode(false);
-                setOpen(false);
-              }}
-            />
-          </AnimatePresence>,
-          document.body
-        )}
-
-      {/* CONTRACTED: Garment swing tag hanging from a short loop at the edge */}
+      {/* Single fixed hover region per state (NEVER resizes while closing!) */}
       {!embedded && (
-        <motion.button
-          key={`tag-${swayKey}`}
-          type="button"
-          className={`swing-tag swing-tag-${side} ${open ? "is-hidden-tag" : ""}`}
-          aria-expanded={open}
-          aria-label={`Navigation tag (${currentEntry.label}). Press to open or drag to move`}
-          style={{
-            transformOrigin: sideIsLeft ? "left center" : "right center",
-          }}
-          initial={swayKey > 0 && !reduced ? { rotate: sideIsLeft ? 13 : -13 } : false}
-          animate={
-            swayKey > 0 && !reduced
-              ? { rotate: [sideIsLeft ? 13 : -13, sideIsLeft ? -8 : 8, sideIsLeft ? 4 : -4, 0] }
-              : { rotate: 0, opacity: open ? 0 : 1, scale: open ? 0.92 : 1 }
-          }
-          transition={
-            swayKey > 0 && !reduced
-              ? { duration: 0.72, ease: ENTER_EASE }
-              : { duration: reduced ? 0.08 : 0.2, ease: ENTER_EASE }
-          }
-          onPointerDown={onHandlePointerDown}
-          onPointerMove={onHandlePointerMove}
-          onPointerUp={onHandlePointerUp}
-          onPointerCancel={() => {
-            pointerDownRef.current = null;
-            setDragging(false);
-            setDragXY(null);
-          }}
+        <div
+          className={`dial-hover-zone ${sideIsLeft ? "zone-left" : "zone-right"} ${
+            isExpanded ? "zone-open" : "zone-closed"
+          }`}
+          onMouseEnter={handleHoverEnter}
+          onMouseLeave={handleHoverLeave}
         >
-          <span className="swing-tag-string" aria-hidden="true" />
-          <span className="swing-tag-body">
-            <span className="swing-tag-hole" aria-hidden="true" />
-            <CurrentIcon size={15} aria-hidden="true" />
-            <span className="swing-tag-text">{currentEntry.label}</span>
-          </span>
-        </motion.button>
-      )}
-
-      {/* EXPANDED: Inward-facing half-circle dial with layered OKLCH wash and 40ms staggered items */}
-      <AnimatePresence>
-        {(open || embedded) && (
-          <motion.nav
-            className={`dial-arc-panel dial-panel-${side} ${compactPhone ? "is-compact" : ""}`}
-            aria-label="Main navigation"
-            initial={
-              reduced
-                ? { opacity: 0 }
-                : { opacity: 0, scale: 0.88, rotateY: sideIsLeft ? -24 : 24 }
-            }
-            animate={{ opacity: 1, scale: 1, rotateY: 0 }}
-            exit={
-              reduced
-                ? { opacity: 0 }
-                : { opacity: 0, scale: 0.9, rotateY: sideIsLeft ? -18 : 18 }
-            }
-            transition={reduced ? { duration: 0.12 } : { duration: 0.22, ease: ENTER_EASE }}
-            style={{ transformOrigin: sideIsLeft ? "left center" : "right center" }}
-          >
-            <div className={`dial-arc-disc dial-disc-${side}`} aria-hidden="true" />
-
-            {/* Hub: Add item (with stationary magnetic hit target) */}
-            <div
-              ref={hubMag.ref}
-              className={`dial-hub-anchor dial-hub-${side}`}
-            >
-              <motion.button
-                type="button"
-                className={activeScreen === "add" ? "dial-hub is-active" : "dial-hub"}
-                style={{ x: hubMag.x, y: hubMag.y }}
-                aria-label="Add item"
-                aria-current={activeScreen === "add" ? "page" : undefined}
-                whileTap={{ scale: 0.94 }}
-                transition={scaleSpring(BASE_SPRINGS.press, scale)}
+          {/* Touch outside scrim portaled to body so transforms never clip it */}
+          {isExpanded &&
+            compactPhone &&
+            typeof document !== "undefined" &&
+            createPortal(
+              <motion.div
+                className="dial-mobile-scrim"
+                initial={{ opacity: 0 }}
+                animate={{ opacity: 1 }}
+                exit={{ opacity: 0 }}
+                transition={{ duration: 0.16, ease: ENTER_EASE }}
                 onClick={() => {
-                  navigateWithDirection("add");
-                  if (!embedded) setOpen(false);
+                  setMovingMode(false);
+                  beginClose(true);
                 }}
+              />,
+              document.body
+            )}
+
+          {/* EXPANDED: Unrolling half-circle dial anchored at EXACTLY (0,0), zero flex flow */}
+          <AnimatePresence>
+            {isPanelVisible && (
+              <motion.nav
+                key="dial-panel"
+                className={`dial-arc-panel dial-panel-${side} ${compactPhone ? "is-compact" : ""}`}
+                aria-label="Main navigation"
+                style={{
+                  pointerEvents: dialState === "closing" ? "none" : "auto",
+                  transformOrigin: originPct,
+                }}
+                initial={
+                  reduced
+                    ? { opacity: 0 }
+                    : { opacity: 0, clipPath: `circle(22px at ${originPct})`, scale: 0.94 }
+                }
+                animate={
+                  reduced
+                    ? { opacity: dialState === "closing" ? 0 : 1 }
+                    : {
+                        opacity: dialState === "closing" ? 0 : 1,
+                        clipPath:
+                          dialState === "closing"
+                            ? `circle(22px at ${originPct})`
+                            : `circle(${Math.max(discW, discH)}px at ${originPct})`,
+                        scale: dialState === "closing" ? 0.94 : 1,
+                      }
+                }
+                exit={
+                  reduced
+                    ? { opacity: 0 }
+                    : { opacity: 0, clipPath: `circle(22px at ${originPct})`, scale: 0.94 }
+                }
+                transition={
+                  reduced
+                    ? { duration: 0.12 }
+                    : dialState === "closing"
+                      ? { duration: unrollDur * 0.72, ease: ENTER_EASE }
+                      : { duration: unrollDur, ease: ENTER_EASE }
+                }
               >
-                <motion.span
-                  className="dial-hub-icon"
-                  style={{ x: hubMag.labelX, y: hubMag.labelY }}
-                >
-                  <Plus size={20} aria-hidden="true" />
-                </motion.span>
-              </motion.button>
-            </div>
+                <div className={`dial-arc-disc dial-disc-${side}`} aria-hidden="true" />
 
-            {/* Arc items following the curve, staggered 40ms apart */}
-            {NAV_ITEMS.map(({ id, label, Icon }, idx) => {
-              const isActive = highlightId === id;
-              // Spread symmetrically around horizontal inward axis so all 4 stay readable & upright
-              const baseAngleDeg = (idx - 1.5) * ANGLE_STEP;
-              const rad = (baseAngleDeg * Math.PI) / 180;
-              const dist = Math.cos(rad) * arcRadius;
-              const x = sideIsLeft ? dist : -dist;
-              const y = Math.sin(rad) * arcRadius;
-
-              return (
-                <motion.button
-                  key={id}
-                  type="button"
-                  className={`dial-arc-item ${isActive ? "is-active" : ""} dial-item-${side}`}
-                  aria-current={isActive ? "page" : undefined}
-                  aria-label={label}
-                  initial={reduced ? { opacity: 0 } : { x: 0, y: 0, opacity: 0, scale: 0.88 }}
-                  animate={{ x, y, opacity: 1, scale: isActive ? 1.04 : 1 }}
-                  exit={
-                    reduced
-                      ? { opacity: 0, transition: { duration: 0.08 } }
-                      : { x: 0, y: 0, opacity: 0, scale: 0.88, transition: { duration: 0.16, ease: ENTER_EASE } }
-                  }
-                  transition={
-                    reduced
-                      ? { duration: 0.1 }
-                      : { ...spring, delay: idx * 0.04 }
-                  }
-                  whileTap={{ scale: 0.95 }}
-                  onClick={() => {
-                    if (Date.now() - openedAtRef.current < 240) return;
-                    navigateWithDirection(id);
-                    if (!embedded) setOpen(false);
-                  }}
-                >
-                  <Icon size={16} aria-hidden="true" />
-                  <span className="dial-item-label">{label}</span>
-                </motion.button>
-              );
-            })}
-
-            {/* Utility row at bottom-inner corner of arc: keyboard Move dial + Close */}
-            {!embedded && (
-              <div className={`dial-utility-row dial-util-${side}`}>
-                <button
-                  type="button"
-                  className={`btn btn-ghost dial-util-btn ${movingMode ? "is-moving" : ""}`}
-                  aria-pressed={movingMode}
-                  onClick={() => setMovingMode((m) => !m)}
-                  title="Use arrow keys to move the dial"
-                >
-                  <Move size={14} aria-hidden="true" />
-                  <span>{movingMode ? "Drop" : "Move dial"}</span>
-                </button>
-                {compactPhone && (
-                  <button
+                {/* Hub: Add item (stationary magnetic hit area) */}
+                <div ref={hubMag.ref} className={`dial-hub-anchor dial-hub-${side}`}>
+                  <motion.button
                     type="button"
-                    className="btn btn-ghost dial-util-btn"
-                    aria-label="Close navigation dial"
+                    className={activeScreen === "add" ? "dial-hub is-active" : "dial-hub"}
+                    style={{ x: hubMag.x, y: hubMag.y }}
+                    aria-label="Add item"
+                    aria-current={activeScreen === "add" ? "page" : undefined}
+                    whileTap={{ scale: 0.94 }}
+                    transition={scaleSpring(BASE_SPRINGS.press, scale)}
                     onClick={() => {
-                      setMovingMode(false);
-                      setOpen(false);
+                      if (Date.now() - openedByTouchAtRef.current < 320) return;
+                      navigateWithDirection("add");
+                      if (!embedded) beginClose(true);
                     }}
                   >
-                    <X size={14} aria-hidden="true" />
+                    <motion.span
+                      className="dial-hub-icon"
+                      style={{ x: hubMag.labelX, y: hubMag.labelY }}
+                    >
+                      <Plus size={20} aria-hidden="true" />
+                    </motion.span>
+                  </motion.button>
+                </div>
+
+                {/* Arc items traveling out along the curve 50ms apart */}
+                {NAV_ITEMS.map(({ id, label, Icon }, idx) => {
+                  const isActive = highlightId === id;
+                  const baseAngleDeg = (idx - 1.5) * ANGLE_STEP;
+                  const rad = (baseAngleDeg * Math.PI) / 180;
+                  const dist = Math.cos(rad) * arcRadius;
+                  const targetX = sideIsLeft ? dist : -dist;
+                  const targetY = Math.sin(rad) * arcRadius;
+                  const itemDelay =
+                    dialState === "closing"
+                      ? (NAV_ITEMS.length - 1 - idx) * 0.025
+                      : 0.08 + idx * BASE_DURATIONS.dialStagger;
+
+                  return (
+                    <motion.button
+                      key={id}
+                      type="button"
+                      className={`dial-arc-item ${isActive ? "is-active" : ""} dial-item-${side}`}
+                      aria-current={isActive ? "page" : undefined}
+                      aria-label={label}
+                      initial={
+                        reduced
+                          ? { opacity: 0 }
+                          : { x: 0, y: 0, opacity: 0, scale: 0.9 }
+                      }
+                      animate={{
+                        x: dialState === "closing" ? 0 : targetX,
+                        y: dialState === "closing" ? 0 : targetY,
+                        opacity: dialState === "closing" ? 0 : 1,
+                        scale: dialState === "closing" ? 0.9 : isActive ? 1.04 : 1,
+                      }}
+                      transition={
+                        reduced
+                          ? { duration: 0.08 }
+                          : dialState === "closing"
+                            ? { duration: 0.16, ease: ENTER_EASE, delay: itemDelay * scale }
+                            : { ...spring, delay: itemDelay * scale }
+                      }
+                      whileTap={{ scale: 0.95 }}
+                      onClick={() => {
+                        if (Date.now() - openedByTouchAtRef.current < 260) return;
+                        navigateWithDirection(id);
+                        if (!embedded) beginClose(true);
+                      }}
+                    >
+                      <Icon size={16} aria-hidden="true" />
+                      <span className="dial-item-label">{label}</span>
+                    </motion.button>
+                  );
+                })}
+
+                {/* Utility row: Move dial (keyboard) + Close on phone */}
+                <div className={`dial-utility-row dial-util-${side}`}>
+                  <button
+                    type="button"
+                    className={`btn btn-ghost dial-util-btn ${movingMode ? "is-moving" : ""}`}
+                    aria-pressed={movingMode}
+                    onClick={() => setMovingMode((m) => !m)}
+                    title="Use arrow keys to move the dial"
+                  >
+                    <Move size={14} aria-hidden="true" />
+                    <span>{movingMode ? "Drop" : "Move dial"}</span>
                   </button>
-                )}
-              </div>
+                  {compactPhone && (
+                    <button
+                      type="button"
+                      className="btn btn-ghost dial-util-btn"
+                      aria-label="Close navigation dial"
+                      onClick={() => {
+                        setMovingMode(false);
+                        beginClose(true);
+                      }}
+                    >
+                      <X size={14} aria-hidden="true" />
+                    </button>
+                  )}
+                </div>
+              </motion.nav>
             )}
-          </motion.nav>
-        )}
-      </AnimatePresence>
-    </div>
+          </AnimatePresence>
+
+          {/* ALWAYS-GRABBABLE SWING-TAG GRIP (never remounted, never pointer-events: none!) */}
+          <motion.button
+            type="button"
+            className={`swing-tag swing-tag-${side} ${isExpanded ? "is-grip-compact" : ""} ${
+              dialState === "dragging" ? "is-dragging-tag" : ""
+            }`}
+            aria-expanded={isExpanded}
+            aria-label={`Navigation tag (${currentEntry.label}). Click or tap to open, drag to move`}
+            style={{
+              transformOrigin: sideIsLeft ? "left center" : "right center",
+            }}
+            animate={swayControls}
+            onPointerDown={onGripPointerDown}
+            onPointerMove={onGripPointerMove}
+            onPointerUp={onGripPointerUp}
+            onPointerCancel={() => {
+              pointerDownRef.current = null;
+              setDialState("closed");
+              animate(dockX, dialPos.side === "right" ? vw : 0, scaleSpring(BASE_SPRINGS.dialSnap, scale));
+            }}
+          >
+            <span className="swing-tag-string" aria-hidden="true" />
+            <span className="swing-tag-body">
+              <span className="swing-tag-hole" aria-hidden="true" />
+              <CurrentIcon size={15} aria-hidden="true" />
+              {!isExpanded && <span className="swing-tag-text">{currentEntry.label}</span>}
+            </span>
+          </motion.button>
+        </div>
+      )}
+
+      {/* Embedded preview inside #motion-lab */}
+      {embedded && (
+        <nav className="dial-arc-panel dial-panel-left" aria-label="Embedded dial preview">
+          <div className="dial-arc-disc dial-disc-left" aria-hidden="true" />
+          <div className="dial-hub-anchor dial-hub-left">
+            <button type="button" className="dial-hub" aria-label="Add item" onClick={() => onNavigate("add")}>
+              <Plus size={20} aria-hidden="true" />
+            </button>
+          </div>
+          {NAV_ITEMS.map(({ id, label, Icon }, idx) => {
+            const isActive = highlightId === id;
+            const rad = ((idx - 1.5) * ANGLE_STEP * Math.PI) / 180;
+            return (
+              <motion.button
+                key={id}
+                type="button"
+                className={`dial-arc-item dial-item-left ${isActive ? "is-active" : ""}`}
+                initial={false}
+                animate={{ x: Math.cos(rad) * 168, y: Math.sin(rad) * 168 }}
+                transition={spring}
+                onClick={() => onNavigate(id)}
+              >
+                <Icon size={16} aria-hidden="true" />
+                <span className="dial-item-label">{label}</span>
+              </motion.button>
+            );
+          })}
+        </nav>
+      )}
+    </motion.div>
   );
 };
 

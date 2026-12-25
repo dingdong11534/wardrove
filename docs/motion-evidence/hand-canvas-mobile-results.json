@@ -1,0 +1,32 @@
+[
+  {
+    "name": "Phone touch drag snaps dial to right edge",
+    "ok": true,
+    "detail": ""
+  },
+  {
+    "name": "Phone dragged edge persists across reload",
+    "ok": true,
+    "detail": ""
+  },
+  {
+    "name": "Phone tap opens dial arc cleanly (right edge)",
+    "ok": true,
+    "detail": ""
+  },
+  {
+    "name": "Phone full set picked into hand tray",
+    "ok": true,
+    "detail": "tray=\"Set readyFlat layPut all back\""
+  },
+  {
+    "name": "Phone 390px zero horizontal overflow",
+    "ok": true,
+    "detail": "ok=true"
+  },
+  {
+    "name": "Phone zero console/page errors",
+    "ok": true,
+    "detail": "[]"
+  }
+]

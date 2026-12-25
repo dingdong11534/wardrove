@@ -35,7 +35,7 @@ const DraggableGarmentCard: React.FC<{
   onDragTheme: (g: Garment | null) => void;
 }> = ({ g, inCanvas, canvasRef, onToggle, onDragTheme }) => {
   const scale = useMotionScale();
-  const { setActiveGarment, setAmbientGarments, triggerSavedTheme } = useLivingTheme();
+  const { setDragGarment, setAmbientGarments, triggerSavedTheme } = useLivingTheme();
   const rotate = useMotionValue(0);
   const img = g.image_thumb_url || g.image_processed_url || g.image_original_url;
   const movedRef = useRef(false);
@@ -113,7 +113,7 @@ const DraggableCanvasSlot: React.FC<{
   onRemove: () => void;
 }> = ({ g, onRemove }) => {
   const scale = useMotionScale();
-  const { setActiveGarment, setAmbientGarments, triggerSavedTheme } = useLivingTheme();
+  const { setDragGarment, setAmbientGarments, triggerSavedTheme } = useLivingTheme();
   const rotate = useMotionValue(0);
   const img = g.image_thumb_url || g.image_processed_url || g.image_original_url;
 
@@ -170,7 +170,7 @@ export const OutfitBuilderScreen: React.FC<Props> = ({
   notify,
 }) => {
   const scale = useMotionScale();
-  const { setActiveGarment, setAmbientGarments, triggerSavedTheme } = useLivingTheme();
+  const { setDragGarment, setAmbientGarments, triggerSavedTheme } = useLivingTheme();
   const [selected, setSelected] = useState<Garment[]>([]);
   const [title, setTitle] = useState("");
   const [planDate, setPlanDate] = useState("");
@@ -373,7 +373,7 @@ export const OutfitBuilderScreen: React.FC<Props> = ({
                       inCanvas={inCanvas}
                       canvasRef={canvasRef}
                       onToggle={() => (inCanvas ? removeFromCanvas(g.id) : addToCanvas(g))}
-                      onDragTheme={setActiveGarment}
+                      onDragTheme={setDragGarment}
                     />
                   );
                 })}

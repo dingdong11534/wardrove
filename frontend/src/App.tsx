@@ -4,6 +4,9 @@ import { api, ApiError } from "./api";
 import type { Garment, ThemeMode } from "./types";
 import type { AppThemeMode } from "./theme/engine";
 import { LivingThemeProvider, useLivingTheme } from "./theme/ThemeContext";
+import { HandProvider } from "./context/HandContext";
+import { LayeredCanvas } from "./components/LayeredCanvas";
+import { FlyingGarmentLayer, HandTray } from "./components/HandTray";
 import { BASE_DURATIONS, ENTER_EASE, useReducedMotionPref } from "./motion";
 import {
   DEFAULT_DIAL_POS,
@@ -232,47 +235,51 @@ function WardrobeAppInner({
   const sideClass = dialPos.side === "right" ? "shell-dial-right" : "shell-dial-left";
 
   return (
-    <div className={`app-shell ${sideClass}`}>
-      {/* Theme color ripple overlay (opening a garment or saving an outfit/item) */}
-      <AnimatePresence>
-        {ripple && !reduced && (
-          <motion.div
-            key={ripple.id}
-            className="color-spread-ripple"
-            aria-hidden="true"
-            style={{
-              left: ripple.x,
-              top: ripple.y,
-              backgroundColor: ripple.color,
-            }}
-            initial={{ scale: 0.04, opacity: 0.28 }}
-            animate={{ scale: 28, opacity: 0 }}
-            exit={{ opacity: 0 }}
-            transition={{ duration: 0.72, ease: ENTER_EASE }}
-          />
+    <HandProvider garments={garments}>
+      <div className={`app-shell ${sideClass}`}>
+        {/* Fixed layered cut-paper / folded-fabric canvas behind ALL screens */}
+        <LayeredCanvas />
+
+        {/* Theme color ripple overlay (opening a garment or saving an outfit/item) */}
+        <AnimatePresence>
+          {ripple && !reduced && (
+            <motion.div
+              key={ripple.id}
+              className="color-spread-ripple"
+              aria-hidden="true"
+              style={{
+                left: ripple.x,
+                top: ripple.y,
+                backgroundColor: ripple.color,
+              }}
+              initial={{ scale: 0.04, opacity: 0.28 }}
+              animate={{ scale: 28, opacity: 0 }}
+              exit={{ opacity: 0 }}
+              transition={{ duration: 0.72, ease: ENTER_EASE }}
+            />
+          )}
+        </AnimatePresence>
+
+        {/* Single Light / Dark / Night arc button pinned top-right */}
+        <ThemeArcButton mode={resolvedTheme} onSelect={onThemeChange} />
+
+        <DialNav
+          activeScreen={screen}
+          dialPos={dialPos}
+          onDialPosChange={handleDialPosChange}
+          onNavigate={navigate}
+        />
+
+        {isOffline && screen !== "wardrobe" && screen !== "today" && screen !== "lab" && (
+          <div className="offline-banner" role="alert">
+            <span>Local server is offline. Start the backend on port 8000 to sync changes.</span>
+            <button type="button" className="btn" onClick={() => void loadWardrobe()}>
+              Retry
+            </button>
+          </div>
         )}
-      </AnimatePresence>
 
-      {/* Single Light / Dark / Night arc button pinned top-right */}
-      <ThemeArcButton mode={resolvedTheme} onSelect={onThemeChange} />
-
-      <DialNav
-        activeScreen={screen}
-        dialPos={dialPos}
-        onDialPosChange={handleDialPosChange}
-        onNavigate={navigate}
-      />
-
-      {isOffline && screen !== "wardrobe" && screen !== "today" && screen !== "lab" && (
-        <div className="offline-banner" role="alert">
-          <span>Local server is offline. Start the backend on port 8000 to sync changes.</span>
-          <button type="button" className="btn" onClick={() => void loadWardrobe()}>
-            Retry
-          </button>
-        </div>
-      )}
-
-      <main className="page-main">
+        <main className="page-main">
         <AnimatePresence mode="wait" initial={false}>
           <motion.div
             key={screen === "item" ? `item-${selectedGarmentId}` : screen}
@@ -380,8 +387,15 @@ function WardrobeAppInner({
         </AnimatePresence>
       </main>
 
-      <ToastStack toasts={toasts} onDismiss={dismissToast} />
-    </div>
+        <FlyingGarmentLayer />
+        <HandTray
+          dialSide={dialPos.side}
+          onOutfitChanged={() => void loadWardrobe()}
+          notify={(msg) => notify(msg)}
+        />
+        <ToastStack toasts={toasts} onDismiss={dismissToast} />
+      </div>
+    </HandProvider>
   );
 }
 
@@ -458,7 +472,7 @@ export default function App() {
                 ],
               },
               {
-                duration: 700,
+                duration: BASE_DURATIONS.wipe * 1000,
                 easing: "cubic-bezier(0.23, 1, 0.32, 1)",
                 pseudoElement: "::view-transition-new(root)",
               }

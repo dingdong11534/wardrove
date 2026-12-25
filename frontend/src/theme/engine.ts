@@ -1,6 +1,7 @@
 import type { Garment, PaletteSwatch } from "../types";
 
 export type AppThemeMode = "light" | "dark" | "night";
+export type CanvasComposition = "mixed" | "stacked" | "arches";
 
 export interface OklchColor {
   L: number;
@@ -19,11 +20,18 @@ export interface DerivedThemeTokens {
   accentInk: string;
   washA: string;
   washB: string;
+  // Five flat cut-paper / folded-fabric shape colors for the layered background canvas
+  shape1: string;
+  shape2: string;
+  shape3: string;
+  shape4: string;
+  shape5: string;
   mode: AppThemeMode;
   isAchromatic: boolean;
   toneLabel: string; // Always labelled "PCCS-inspired" approximation, never official JCRI
   sourceHue: number | null;
   sourceHex: string | null;
+  paletteKey: string; // Drives smooth shape rearrangement when outfit/garment changes
   contrasts: {
     inkOnBg: number;
     inkOnSurface: number;
@@ -43,54 +51,87 @@ export interface ColorInput {
   role?: string;
 }
 
-// Existing 7-token defaults from frontend/src/styles/tokens.css
-export const DEFAULT_HEX_TOKENS: Record<"light" | "dark", {
-  bg: string;
-  surface: string;
-  line: string;
-  control: string;
-  muted: string;
-  ink: string;
-  accent: string;
-}> = {
+// Default look (nothing picked): clean and soft with pale indigo, dusty rose, and sage shapes.
+export const DEFAULT_HEX_TOKENS: Record<
+  AppThemeMode,
+  {
+    bg: string;
+    surface: string;
+    line: string;
+    control: string;
+    muted: string;
+    ink: string;
+    accent: string;
+    accentInk: string;
+    shape1: string;
+    shape2: string;
+    shape3: string;
+    shape4: string;
+    shape5: string;
+  }
+> = {
   light: {
-    bg: "#FFFFFF",
-    surface: "#F5F3F4",
-    line: "#E3DFE1",
-    control: "#8A8285",
-    muted: "#665E62",
-    ink: "#1C181A",
+    bg: "#FAFAFB",
+    surface: "#F2F1F3",
+    line: "#DEDCE1",
+    control: "#7D767B",
+    muted: "#5B545A",
+    ink: "#1B171A",
     accent: "#8A2432",
+    accentInk: "#FFFFFF",
+    shape1: "#DCE3EE", // pale indigo
+    shape2: "#EBDADD", // dusty rose
+    shape3: "#D9E3DA", // sage
+    shape4: "#E4E8F0", // softer indigo slip
+    shape5: "#E7CDD1", // sparing accent-rose echo
   },
   dark: {
-    bg: "#151214",
-    surface: "#211D1F",
-    line: "#383235",
-    control: "#7A7276",
-    muted: "#ADA4A8",
-    ink: "#F3F0F1",
+    bg: "#141418",
+    surface: "#201F25",
+    line: "#34323C",
+    control: "#7B7682",
+    muted: "#AFA9B5",
+    ink: "#F3F1F5",
     accent: "#EE929E",
+    accentInk: "#1B0F12",
+    shape1: "#252D40", // deep slate indigo
+    shape2: "#39262E", // muted dusty rose
+    shape3: "#233228", // dark sage
+    shape4: "#1E2432", // deeper indigo backing
+    shape5: "#4A2A34", // sparing accent-rose echo
+  },
+  night: {
+    // Deep, dim dark-room ink informed qualitatively by Doc 05's ai/indigo & colour_engine.py navy #1E2A44
+    bg: "#070A12",
+    surface: "#101522",
+    line: "#222A3F",
+    control: "#62708F",
+    muted: "#95A2BE",
+    ink: "#CBD6EC",
+    accent: "#8DAAE7",
+    accentInk: "#070C17",
+    shape1: "#141D33", // midnight indigo
+    shape2: "#211924", // dim plum rose
+    shape3: "#12201D", // dim pine sage
+    shape4: "#0D1424", // deep ink slip
+    shape5: "#1E2E52", // sparing ai accent echo
   },
 };
 
-// Matches backend/app/services/colour_engine.py role weighting
+// Matches backend/app/services/colour_engine.py role weighting (top & bottom most, accessories small)
 export const ROLE_AREA_WEIGHTS: Record<string, number> = {
   one_piece: 0.68,
-  top: 0.42,
-  bottom: 0.36,
-  layer: 0.34,
+  top: 0.44,
+  bottom: 0.38,
+  layer: 0.28,
   dupatta: 0.16,
-  footwear: 0.09,
-  accessory: 0.05,
+  footwear: 0.12,
+  accessory: 0.06,
 };
 
 // Low-chroma threshold in OKLCH (distinct from CIELAB C* < 10.0 per Doc 05)
 const OKLCH_NEUTRAL_CHROMA = 0.032;
-
-// Hue reference for Night's deep ai/indigo character, computed strictly from the existing
-// navy/indigo hex values already present in backend/app/services/colour_engine.py
-// (Doc 05 names ai/aizome qualitatively without numeric hex values).
-const NIGHT_AI_REFERENCE_HEX = "#1E2A44"; // colour_engine.py FASHION_COLOR_HEX["navy"]
+const NIGHT_AI_REFERENCE_HEX = "#1E2A44";
 
 export function hexToRgb(hex: string): [number, number, number] | null {
   if (!hex) return null;
@@ -192,9 +233,6 @@ export function hexToOklch(hex: string): OklchColor | null {
   return { L, C, h };
 }
 
-/**
- * Convert OKLCH to gamut-mapped sRGB hex by binary-searching chroma down while holding L and h.
- */
 export function oklchToHex(L: number, C: number, h: number | null): string {
   const lClamped = clamp01(L);
   if (h === null || C <= 0.0001) {
@@ -245,10 +283,6 @@ function minContrast(fg: string, bgs: string[]): number {
   return Math.min(...bgs.map((b) => contrastRatio(fg, b)));
 }
 
-/**
- * Clamp OKLCH lightness (and trim chroma slightly at extreme ends if needed) until
- * fg meets minRatio contrast against every background in bgs.
- */
 function clampForContrast(
   base: OklchColor,
   bgs: string[],
@@ -264,13 +298,10 @@ function clampForContrast(
   for (let i = 0; i < 80; i++) {
     if (minContrast(hex, bgs) >= minRatio) return hex;
     L = clamp01(L + step);
-    if (L <= 0.04 || L >= 0.985) {
-      C = Math.max(0, C * 0.85);
-    }
+    if (L <= 0.04 || L >= 0.985) C = Math.max(0, C * 0.85);
     hex = oklchToHex(L, C, h);
     if ((L === 0 && direction === "darker") || (L === 1 && direction === "lighter")) break;
   }
-  // Absolute monochrome fallback only if a saturated hue couldn't hit ratio at the boundary
   return minContrast(hex, bgs) >= minRatio
     ? hex
     : direction === "darker"
@@ -278,10 +309,6 @@ function clampForContrast(
       : "#F8F7F8";
 }
 
-/**
- * PCCS-inspired tone approximation label (explicitly NOT an official JCRI chip code).
- * Lightness thresholds vary gently by hue region rather than assuming a flat grid.
- */
 export function pccsInspiredTone(oklch: OklchColor): string {
   const { L, C, h } = oklch;
   if (C < OKLCH_NEUTRAL_CHROMA || h === null) {
@@ -290,7 +317,6 @@ export function pccsInspiredTone(oklch: OklchColor): string {
     if (L >= 0.36) return "PCCS-inspired mid-dark grey";
     return "PCCS-inspired dark neutral";
   }
-  // Yellow hues sit naturally lighter in perceptual lightness
   const isYellow = hueDistanceDeg(h, 95) < 28;
   const hiCut = isYellow ? 0.86 : 0.78;
   const midCut = isYellow ? 0.68 : 0.56;
@@ -312,16 +338,7 @@ export function pccsInspiredTone(oklch: OklchColor): string {
 }
 
 const NIGHT_AI_HUE = hexToOklch(NIGHT_AI_REFERENCE_HEX)?.h ?? 263;
-const DEFAULT_LIGHT_BG = hexToOklch(DEFAULT_HEX_TOKENS.light.bg)!;
-const DEFAULT_DARK_BG = hexToOklch(DEFAULT_HEX_TOKENS.dark.bg)!;
-const DEFAULT_LIGHT_ACCENT = hexToOklch(DEFAULT_HEX_TOKENS.light.accent)!;
-const DEFAULT_DARK_ACCENT = hexToOklch(DEFAULT_HEX_TOKENS.dark.accent)!;
 
-/**
- * Convert garment API object(s) into weighted color swatches following Doc 05's
- * A_i * p_ij / sum(A_i) formulation. Uses color_main_hex when present and blends
- * dominant_palette shares so patterned / multi-color garments preserve focal accents.
- */
 export function garmentToColorInputs(garments: Garment[]): ColorInput[] {
   const inputs: ColorInput[] = [];
   for (const g of garments) {
@@ -331,7 +348,6 @@ export function garmentToColorInputs(garments: Garment[]): ColorInput[] {
 
     if (dom.length > 0) {
       if (mainHex) {
-        // User-confirmed / main color keeps majority weight; dominant_palette supplies accents
         inputs.push({ hex: mainHex, share: area * 0.62, role: g.role });
         const domTotal = dom.reduce((s, sw) => s + Math.max(0.05, sw.share || 0.25), 0);
         for (const sw of dom.slice(0, 4)) {
@@ -367,6 +383,9 @@ interface AnalyzedPalette {
   dominantHue: number | null;
   dominantChroma: number;
   dominantHex: string | null;
+  secondaryHue: number | null;
+  secondaryChroma: number;
+  tertiaryHue: number | null;
   accentHue: number | null;
   accentChroma: number;
   accentHex: string | null;
@@ -374,10 +393,6 @@ interface AnalyzedPalette {
   toneLabel: string;
 }
 
-/**
- * Circular-histogram swatch analysis (never averages opposing hues into muddy grey).
- * Preserves small high-chroma focal accents separately from the main surface family.
- */
 function analyzeInputs(inputs: ColorInput[]): AnalyzedPalette | null {
   const parsed = inputs
     .map((inp) => {
@@ -392,7 +407,6 @@ function analyzeInputs(inputs: ColorInput[]): AnalyzedPalette | null {
   const totalShare = parsed.reduce((s, p) => s + p.share, 0);
   const dominantL = parsed.reduce((s, p) => s + p.ok.L * (p.share / totalShare), 0);
 
-  // Cluster chromatic swatches into 24-degree circular hue buckets (no circular mean cancellation)
   const chromatic = parsed.filter((p) => p.ok.h !== null && p.ok.C >= OKLCH_NEUTRAL_CHROMA);
   if (chromatic.length === 0) {
     const rep = [...parsed].sort((a, b) => b.share - a.share)[0];
@@ -401,6 +415,9 @@ function analyzeInputs(inputs: ColorInput[]): AnalyzedPalette | null {
       dominantHue: null,
       dominantChroma: rep.ok.C,
       dominantHex: rep.hex,
+      secondaryHue: null,
+      secondaryChroma: 0,
+      tertiaryHue: null,
       accentHue: null,
       accentChroma: 0,
       accentHex: null,
@@ -424,7 +441,6 @@ function analyzeInputs(inputs: ColorInput[]): AnalyzedPalette | null {
     const h = item.ok.h!;
     const w = item.share / totalShare;
     const match = buckets.find((b) => hueDistanceDeg(b.anchorHue, h) <= 24);
-    // Small vivid accents (e.g. rust scarf border or gold trim) keep presence via sqrt(w)*C
     const focalBoost = Math.pow(w, 0.55) * (0.4 + item.ok.C * 3.4);
     if (match) {
       match.weight += w;
@@ -454,10 +470,11 @@ function analyzeInputs(inputs: ColorInput[]): AnalyzedPalette | null {
   const byWeight = [...buckets].sort((a, b) => b.weight - a.weight);
   const byFocal = [...buckets].sort((a, b) => b.focalScore - a.focalScore);
   const dom = byWeight[0];
+  const sec = byWeight[1] ?? null;
+  const ter = byWeight[2] ?? null;
   const acc = byFocal[0];
 
   const totalChromaticShare = chromatic.reduce((s, p) => s + p.share / totalShare, 0);
-  // If >88% of mass is neutral and focal chroma is very soft, stay achromatic
   const isAchromatic = totalChromaticShare < 0.08 && acc.bestOk.C < 0.07;
 
   return {
@@ -465,90 +482,14 @@ function analyzeInputs(inputs: ColorInput[]): AnalyzedPalette | null {
     dominantHue: isAchromatic ? null : dom.anchorHue,
     dominantChroma: isAchromatic ? 0 : dom.chromaWeighted / Math.max(0.01, dom.weight),
     dominantHex: dom.bestHex,
+    secondaryHue: sec ? sec.anchorHue : null,
+    secondaryChroma: sec ? sec.chromaWeighted / Math.max(0.01, sec.weight) : 0,
+    tertiaryHue: ter ? ter.anchorHue : null,
     accentHue: isAchromatic ? null : acc.anchorHue,
     accentChroma: isAchromatic ? 0 : acc.bestOk.C,
     accentHex: acc.bestHex,
     isAchromatic,
     toneLabel: pccsInspiredTone(acc.bestOk),
-  };
-}
-
-function defaultTokensForMode(mode: AppThemeMode): DerivedThemeTokens {
-  if (mode === "light") {
-    const d = DEFAULT_HEX_TOKENS.light;
-    const washA = oklchToHex(0.975, 0.008, DEFAULT_LIGHT_ACCENT.h);
-    const washB = oklchToHex(0.945, 0.016, DEFAULT_LIGHT_ACCENT.h);
-    return {
-      bg: d.bg,
-      surface: d.surface,
-      line: d.line,
-      control: d.control,
-      muted: d.muted,
-      ink: d.ink,
-      accent: d.accent,
-      accentInk: "#FFFFFF",
-      washA,
-      washB,
-      mode,
-      isAchromatic: false,
-      toneLabel: "PCCS-inspired default light",
-      sourceHue: DEFAULT_LIGHT_ACCENT.h,
-      sourceHex: null,
-      contrasts: buildContrasts(d.ink, d.muted, d.accent, "#FFFFFF", d.control, d.bg, d.surface),
-    };
-  }
-  if (mode === "dark") {
-    const d = DEFAULT_HEX_TOKENS.dark;
-    const washA = oklchToHex(0.21, 0.012, DEFAULT_DARK_ACCENT.h);
-    const washB = oklchToHex(0.26, 0.022, DEFAULT_DARK_ACCENT.h);
-    const accentInk = clampForContrast({ L: 0.14, C: 0.01, h: DEFAULT_DARK_ACCENT.h }, [d.accent], 4.5, "darker");
-    return {
-      bg: d.bg,
-      surface: d.surface,
-      line: d.line,
-      control: d.control,
-      muted: d.muted,
-      ink: d.ink,
-      accent: d.accent,
-      accentInk,
-      washA,
-      washB,
-      mode,
-      isAchromatic: false,
-      toneLabel: "PCCS-inspired default dark",
-      sourceHue: DEFAULT_DARK_ACCENT.h,
-      sourceHex: null,
-      contrasts: buildContrasts(d.ink, d.muted, d.accent, accentInk, d.control, d.bg, d.surface),
-    };
-  }
-  // Night: deeper and dimmer dark-room theme anchored to colour_engine.py's ai/indigo hue (~263 deg)
-  const bg = oklchToHex(0.14, 0.015, NIGHT_AI_HUE);
-  const surface = oklchToHex(0.188, 0.021, NIGHT_AI_HUE);
-  const line = oklchToHex(0.275, 0.024, NIGHT_AI_HUE);
-  const control = clampForContrast({ L: 0.56, C: 0.026, h: NIGHT_AI_HUE }, [bg, surface], 3.1, "lighter");
-  const muted = clampForContrast({ L: 0.71, C: 0.022, h: NIGHT_AI_HUE }, [bg, surface], 4.6, "lighter");
-  const ink = clampForContrast({ L: 0.86, C: 0.014, h: NIGHT_AI_HUE }, [bg, surface], 4.6, "lighter");
-  const accent = clampForContrast({ L: 0.74, C: 0.095, h: NIGHT_AI_HUE }, [bg, surface], 4.6, "lighter");
-  const accentInk = clampForContrast({ L: 0.14, C: 0.02, h: NIGHT_AI_HUE }, [accent], 4.6, "darker");
-  const washA = oklchToHex(0.165, 0.028, NIGHT_AI_HUE);
-  const washB = oklchToHex(0.225, 0.044, (NIGHT_AI_HUE + 18) % 360);
-  return {
-    bg,
-    surface,
-    line,
-    control,
-    muted,
-    ink,
-    accent,
-    accentInk,
-    washA,
-    washB,
-    mode,
-    isAchromatic: false,
-    toneLabel: "PCCS-inspired night ink",
-    sourceHue: NIGHT_AI_HUE,
-    sourceHex: NIGHT_AI_REFERENCE_HEX,
-    contrasts: buildContrasts(ink, muted, accent, accentInk, control, bg, surface),
   };
 }
 
@@ -574,17 +515,45 @@ function buildContrasts(
   };
 }
 
+function defaultTokensForMode(mode: AppThemeMode): DerivedThemeTokens {
+  const d = DEFAULT_HEX_TOKENS[mode];
+  return {
+    bg: d.bg,
+    surface: d.surface,
+    line: d.line,
+    control: d.control,
+    muted: d.muted,
+    ink: d.ink,
+    accent: d.accent,
+    accentInk: d.accentInk,
+    washA: d.shape1,
+    washB: d.shape2,
+    shape1: d.shape1,
+    shape2: d.shape2,
+    shape3: d.shape3,
+    shape4: d.shape4,
+    shape5: d.shape5,
+    mode,
+    isAchromatic: false,
+    toneLabel: `PCCS-inspired default ${mode}`,
+    sourceHue: mode === "night" ? Math.round(NIGHT_AI_HUE) : null,
+    sourceHex: null,
+    paletteKey: `default-${mode}`,
+    contrasts: buildContrasts(d.ink, d.muted, d.accent, d.accentInk, d.control, d.bg, d.surface),
+  };
+}
+
 /**
- * Derive a calm, accessible OKLCH theme from garment color inputs.
- * - strength: 0..1 (0 returns exact default tokens)
- * - Background chroma stays very low (and even lower for yellow/beige hues so beige never makes cream).
+ * Derive a clearly visible, still-readable OKLCH theme & layered shape palette from garments:
+ * - Page background chroma up to 0.035 (clearly visible tint, beige stays calm & readable).
+ * - Canvas shape chroma up to 0.14 (real cut-paper color drawn straight from garments).
  * - Black, white, and grey garments shift lightness only.
- * - All text passes >= 4.5:1 and control edges pass >= 3:1 against both --bg and --surface.
+ * - Text/accent strictly >= 4.5:1 and controls >= 3.0:1 against BOTH --bg and --surface.
  */
 export function deriveThemeFromColors(
   inputs: ColorInput[],
   mode: AppThemeMode,
-  strength = 0.75
+  strength = 0.85
 ): DerivedThemeTokens {
   const s = clamp01(strength);
   if (s <= 0.001 || inputs.length === 0) {
@@ -594,171 +563,165 @@ export function deriveThemeFromColors(
   const analysis = analyzeInputs(inputs);
   if (!analysis) return defaultTokensForMode(mode);
 
-  const defaults = defaultTokensForMode(mode);
-  const { dominantL, dominantHue, dominantChroma, accentHue, accentChroma, isAchromatic } = analysis;
+  const {
+    dominantL,
+    dominantHue,
+    dominantChroma,
+    secondaryHue,
+    secondaryChroma,
+    tertiaryHue,
+    accentHue,
+    accentChroma,
+    isAchromatic,
+  } = analysis;
+
+  // Deterministic key so layered shapes smoothly slide/rotate when palette changes
+  const paletteKey = inputs
+    .slice(0, 4)
+    .map((x) => x.hex.toUpperCase())
+    .sort()
+    .join("|");
 
   // Achromatic garments (black, white, grey) shift lightness only — zero hue tinting.
   if (isAchromatic || dominantHue === null) {
-    const lShift = (dominantL - 0.5) * 0.024 * s;
-    const baseHue = mode === "night" ? NIGHT_AI_HUE : mode === "light" ? DEFAULT_LIGHT_BG.h : DEFAULT_DARK_BG.h;
+    const lShift = (dominantL - 0.5) * 0.05 * s;
+    const baseHue = mode === "night" ? NIGHT_AI_HUE : 260;
     const baseC = mode === "night" ? 0.015 : 0.004;
 
     if (mode === "light") {
-      const bg = oklchToHex(Math.min(1, Math.max(0.968, 0.992 + lShift * 0.5)), baseC * 0.4, baseHue);
-      const surface = oklchToHex(Math.min(0.975, Math.max(0.935, 0.962 + lShift)), baseC, baseHue);
-      const line = oklchToHex(Math.min(0.92, Math.max(0.86, 0.90 + lShift * 0.7)), baseC * 1.2, baseHue);
-      const control = clampForContrast({ L: 0.58 + lShift * 0.2, C: baseC * 1.5, h: baseHue }, [bg, surface], 3.1, "darker");
-      const muted = clampForContrast({ L: 0.46 + lShift * 0.2, C: baseC * 1.5, h: baseHue }, [bg, surface], 4.6, "darker");
-      const ink = clampForContrast({ L: 0.20, C: baseC, h: baseHue }, [bg, surface], 4.6, "darker");
-      // Keep neutral anchor accent calm (charcoal-ink for true monochrome garments)
-      const accent = clampForContrast({ L: 0.28 + Math.max(0, lShift) * 0.5, C: 0.008, h: baseHue }, [bg, surface], 4.6, "darker");
+      const bg = oklchToHex(Math.min(0.992, Math.max(0.945, 0.976 + lShift * 0.5)), baseC, baseHue);
+      const surface = oklchToHex(Math.min(0.96, Math.max(0.90, 0.935 + lShift * 0.6)), baseC, baseHue);
+      const line = oklchToHex(0.86 + lShift * 0.4, baseC, baseHue);
+      const control = clampForContrast({ L: 0.56, C: baseC, h: baseHue }, [bg, surface], 3.1, "darker");
+      const muted = clampForContrast({ L: 0.44, C: baseC, h: baseHue }, [bg, surface], 4.6, "darker");
+      const ink = clampForContrast({ L: 0.2, C: baseC, h: baseHue }, [bg, surface], 4.6, "darker");
+      const accent = clampForContrast({ L: 0.28, C: 0.008, h: baseHue }, [bg, surface], 4.6, "darker");
       const accentInk = clampForContrast({ L: 0.98, C: 0.002, h: baseHue }, [accent], 4.6, "lighter");
+      const shape1 = oklchToHex(0.88 + lShift * 0.8, baseC * 1.4, baseHue);
+      const shape2 = oklchToHex(0.83 + lShift * 0.7, baseC * 1.4, baseHue);
+      const shape3 = oklchToHex(0.91 + lShift * 0.6, baseC * 1.1, baseHue);
+      const shape4 = oklchToHex(0.86 + lShift * 0.7, baseC * 1.2, baseHue);
+      const shape5 = oklchToHex(0.79 + lShift * 0.8, baseC * 1.5, baseHue);
       return {
-        bg,
-        surface,
-        line,
-        control,
-        muted,
-        ink,
-        accent,
-        accentInk,
-        washA: oklchToHex(0.972 + lShift * 0.4, 0.002, baseHue),
-        washB: oklchToHex(0.938 + lShift * 0.6, 0.004, baseHue),
-        mode,
-        isAchromatic: true,
-        toneLabel: analysis.toneLabel,
-        sourceHue: null,
-        sourceHex: analysis.dominantHex,
+        bg, surface, line, control, muted, ink, accent, accentInk,
+        washA: shape1, washB: shape2,
+        shape1, shape2, shape3, shape4, shape5,
+        mode, isAchromatic: true, toneLabel: analysis.toneLabel,
+        sourceHue: null, sourceHex: analysis.dominantHex, paletteKey,
         contrasts: buildContrasts(ink, muted, accent, accentInk, control, bg, surface),
       };
     }
 
-    const darkBgL = mode === "night" ? 0.14 : 0.185;
-    const bg = oklchToHex(Math.min(0.21, Math.max(0.115, darkBgL + lShift * 0.8)), baseC, baseHue);
-    const surface = oklchToHex(Math.min(0.255, Math.max(0.16, darkBgL + 0.048 + lShift * 0.9)), baseC * 1.25, baseHue);
-    const line = oklchToHex(Math.min(0.34, Math.max(0.24, darkBgL + 0.135 + lShift * 0.8)), baseC * 1.4, baseHue);
-    const control = clampForContrast({ L: 0.56, C: baseC * 1.3, h: baseHue }, [bg, surface], 3.1, "lighter");
-    const muted = clampForContrast({ L: 0.72, C: baseC * 1.1, h: baseHue }, [bg, surface], 4.6, "lighter");
-    const ink = clampForContrast({ L: mode === "night" ? 0.86 : 0.94, C: baseC * 0.7, h: baseHue }, [bg, surface], 4.6, "lighter");
+    const darkBgL = mode === "night" ? 0.145 : 0.185;
+    const bg = oklchToHex(Math.min(0.22, Math.max(0.115, darkBgL + lShift * 0.7)), baseC, baseHue);
+    const surface = oklchToHex(Math.min(0.27, Math.max(0.16, darkBgL + 0.05 + lShift * 0.8)), baseC, baseHue);
+    const line = oklchToHex(darkBgL + 0.13 + lShift * 0.7, baseC, baseHue);
+    const control = clampForContrast({ L: 0.56, C: baseC, h: baseHue }, [bg, surface], 3.1, "lighter");
+    const muted = clampForContrast({ L: 0.72, C: baseC, h: baseHue }, [bg, surface], 4.6, "lighter");
+    const ink = clampForContrast({ L: mode === "night" ? 0.86 : 0.94, C: baseC * 0.6, h: baseHue }, [bg, surface], 4.6, "lighter");
     const accent = clampForContrast({ L: mode === "night" ? 0.78 : 0.84, C: mode === "night" ? 0.025 : 0.008, h: baseHue }, [bg, surface], 4.6, "lighter");
     const accentInk = clampForContrast({ L: 0.14, C: 0.005, h: baseHue }, [accent], 4.6, "darker");
+    const shape1 = oklchToHex(darkBgL + 0.09 + lShift * 0.6, baseC * 1.4, baseHue);
+    const shape2 = oklchToHex(darkBgL + 0.14 + lShift * 0.6, baseC * 1.4, baseHue);
+    const shape3 = oklchToHex(darkBgL + 0.06 + lShift * 0.5, baseC * 1.2, baseHue);
+    const shape4 = oklchToHex(darkBgL + 0.11 + lShift * 0.6, baseC * 1.2, baseHue);
+    const shape5 = oklchToHex(darkBgL + 0.18 + lShift * 0.6, baseC * 1.5, baseHue);
     return {
-      bg,
-      surface,
-      line,
-      control,
-      muted,
-      ink,
-      accent,
-      accentInk,
-      washA: oklchToHex(darkBgL + 0.028 + lShift * 0.5, baseC * 1.1, baseHue),
-      washB: oklchToHex(darkBgL + 0.075 + lShift * 0.6, baseC * 1.4, baseHue),
-      mode,
-      isAchromatic: true,
-      toneLabel: analysis.toneLabel,
-      sourceHue: null,
-      sourceHex: analysis.dominantHex,
+      bg, surface, line, control, muted, ink, accent, accentInk,
+      washA: shape1, washB: shape2,
+      shape1, shape2, shape3, shape4, shape5,
+      mode, isAchromatic: true, toneLabel: analysis.toneLabel,
+      sourceHue: null, sourceHex: analysis.dominantHex, paletteKey,
       contrasts: buildContrasts(ink, muted, accent, accentInk, control, bg, surface),
     };
   }
 
-  // Chromatic garment(s): calm hue-aligned background/surface, stronger focal accent.
-  const hBg = dominantHue;
-  const hAcc = accentHue ?? dominantHue;
-  // Suppress cream/yellow-cast risk on page background (beige/khaki/ivory/yellow 45..118 deg)
-  const warmBeigeZone = hueDistanceDeg(hBg, 82) < 38;
-  const chromaScale = Math.min(1, dominantChroma / 0.14);
+  // Chromatic garment(s): page bg up to 0.035 chroma, layered shapes up to 0.14 chroma!
+  const h1 = dominantHue;
+  const h2 = secondaryHue ?? (h1 + 36) % 360;
+  const h3 = tertiaryHue ?? (h1 + 324) % 360;
+  const hAcc = accentHue ?? h1;
+
+  const chromaNorm = Math.min(1, Math.max(0.32, dominantChroma / 0.12));
+  const secNorm = Math.min(1, Math.max(0.35, (secondaryChroma || dominantChroma) / 0.12));
+  const shapeChromaBase = Math.min(0.14, (0.048 + 0.092 * chromaNorm) * s);
+  const shapeChromaSec = Math.min(0.135, (0.042 + 0.088 * secNorm) * s);
+  const shapeChromaTer = Math.min(0.115, (0.038 + 0.072 * chromaNorm) * s);
+  const shapeChromaAcc = Math.min(0.14, (0.065 + 0.075 * Math.min(1, accentChroma / 0.14)) * s);
 
   if (mode === "light") {
-    const bgC = (warmBeigeZone ? 0.004 : 0.008) * s * (0.45 + 0.55 * chromaScale);
-    const surfC = (warmBeigeZone ? 0.011 : 0.019) * s * (0.5 + 0.5 * chromaScale);
-    const lineC = (warmBeigeZone ? 0.012 : 0.021) * s * (0.5 + 0.5 * chromaScale);
+    // Up to 0.035 background chroma at L=0.952 so blue/indigo/rose stay in sRGB gamut and visibly tinted
+    const warmBeige = hueDistanceDeg(h1, 82) < 28;
+    const bgC = Math.min(0.035, (warmBeige ? 0.017 : 0.034) * s * (0.62 + 0.38 * chromaNorm));
+    const bg = oklchToHex(0.952, bgC, h1);
+    const surface = oklchToHex(0.985, Math.min(0.018, bgC * 0.55), h1);
+    const line = oklchToHex(0.855, Math.min(0.048, bgC * 1.4), h1);
+    const control = clampForContrast({ L: 0.52, C: Math.min(0.045, bgC * 1.3), h: h1 }, [bg, surface], 3.1, "darker");
+    const muted = clampForContrast({ L: 0.41, C: Math.min(0.048, bgC * 1.4), h: h1 }, [bg, surface], 4.6, "darker");
+    const ink = clampForContrast({ L: 0.19, C: Math.min(0.035, bgC), h: h1 }, [bg, surface], 4.6, "darker");
 
-    const bg = oklchToHex(0.992, bgC, hBg);
-    const surface = oklchToHex(0.958, surfC, hBg);
-    const line = oklchToHex(0.896, lineC, hBg);
-    const control = clampForContrast({ L: 0.57, C: Math.min(0.028, lineC * 1.25), h: hBg }, [bg, surface], 3.1, "darker");
-    const muted = clampForContrast({ L: 0.45, C: Math.min(0.032, surfC * 1.6), h: hBg }, [bg, surface], 4.6, "darker");
-    const ink = clampForContrast({ L: 0.21, C: Math.min(0.024, surfC * 1.2), h: hBg }, [bg, surface], 4.6, "darker");
-
-    // Yellow/mustard accents need darker L to hold 4.5:1 on white without turning olive mud
-    const accTargetL = hueDistanceDeg(hAcc, 95) < 28 ? 0.47 : 0.44;
-    const accBaseC = Math.max(0.06, Math.min(0.155, accentChroma * 0.92 + 0.03)) * (0.35 + 0.65 * s);
+    const accTargetL = hueDistanceDeg(hAcc, 95) < 28 ? 0.46 : 0.43;
+    const accBaseC = Math.max(0.075, Math.min(0.17, accentChroma * 0.96 + 0.035)) * (0.4 + 0.6 * s);
     const accent = clampForContrast({ L: accTargetL, C: accBaseC, h: hAcc }, [bg, surface], 4.6, "darker");
     const accentInk = clampForContrast({ L: 0.985, C: 0.004, h: hAcc }, [accent], 4.6, "lighter");
 
-    // Layered silk gradation (kobai no nioi inspiration): translucent soft sheen, never flat cream
-    const washA = oklchToHex(0.976, (warmBeigeZone ? 0.008 : 0.017) * s, hBg);
-    const washB = oklchToHex(0.944, (warmBeigeZone ? 0.016 : 0.036) * s, hAcc);
+    // Clearly visible cut-paper shape colors (chroma up to 0.14, L tuned to hold blue/indigo/emerald cleanly in gamut!)
+    const shape1 = oklchToHex(0.79, shapeChromaBase, h1);
+    const shape2 = oklchToHex(0.83, shapeChromaSec, h2);
+    const shape3 = oklchToHex(0.85, shapeChromaTer, h3);
+    const shape4 = oklchToHex(0.88, Math.min(0.10, shapeChromaBase * 0.72), (h1 + 14) % 360);
+    const shape5 = oklchToHex(0.76, shapeChromaAcc, hAcc);
 
     return {
-      bg,
-      surface,
-      line,
-      control,
-      muted,
-      ink,
-      accent,
-      accentInk,
-      washA,
-      washB,
-      mode,
-      isAchromatic: false,
-      toneLabel: analysis.toneLabel,
-      sourceHue: Math.round(hAcc),
-      sourceHex: analysis.accentHex ?? defaults.sourceHex,
+      bg, surface, line, control, muted, ink, accent, accentInk,
+      washA: shape1, washB: shape2,
+      shape1, shape2, shape3, shape4, shape5,
+      mode, isAchromatic: false, toneLabel: analysis.toneLabel,
+      sourceHue: Math.round(hAcc), sourceHex: analysis.accentHex, paletteKey,
       contrasts: buildContrasts(ink, muted, accent, accentInk, control, bg, surface),
     };
   }
 
-  // Dark and Night share calm dark-ground structure; Night is deeper, dimmer, and pulled toward ai/indigo
+  // Dark and Night modes
   const isNight = mode === "night";
-  const bgL = isNight ? 0.14 : 0.184;
-  const surfL = isNight ? 0.188 : 0.232;
-  const lineL = isNight ? 0.278 : 0.322;
+  const bgL = isNight ? 0.142 : 0.184;
+  const surfL = isNight ? 0.192 : 0.232;
+  const lineL = isNight ? 0.285 : 0.328;
 
-  // For Night, gently steer background hue partway toward ai/indigo while still reflecting the garment
   const mixNightHue = (h: number) => {
-    const diff = (((h - NIGHT_AI_HUE + 540) % 360) - 180);
-    return (NIGHT_AI_HUE + diff * 0.42 * s + 360) % 360;
+    const diff = ((h - NIGHT_AI_HUE + 540) % 360) - 180;
+    return (NIGHT_AI_HUE + diff * 0.55 * s + 360) % 360;
   };
-  const effBgHue = isNight ? mixNightHue(hBg) : hBg;
-  const bgC = (isNight ? 0.017 : 0.011) * s * (0.55 + 0.45 * chromaScale);
-  const surfC = (isNight ? 0.024 : 0.020) * s * (0.55 + 0.45 * chromaScale);
-  const lineC = (isNight ? 0.026 : 0.024) * s * (0.55 + 0.45 * chromaScale);
+  const effH1 = isNight ? mixNightHue(h1) : h1;
+  const effH2 = isNight ? mixNightHue(h2) : h2;
+  const effH3 = isNight ? mixNightHue(h3) : h3;
 
-  const bg = oklchToHex(bgL, bgC, effBgHue);
-  const surface = oklchToHex(surfL, surfC, effBgHue);
-  const line = oklchToHex(lineL, lineC, effBgHue);
-  const control = clampForContrast({ L: 0.56, C: Math.min(0.032, lineC * 1.2), h: effBgHue }, [bg, surface], 3.1, "lighter");
-  const muted = clampForContrast({ L: isNight ? 0.70 : 0.73, C: Math.min(0.028, surfC * 1.2), h: effBgHue }, [bg, surface], 4.6, "lighter");
-  const ink = clampForContrast({ L: isNight ? 0.86 : 0.945, C: Math.min(0.016, bgC), h: effBgHue }, [bg, surface], 4.6, "lighter");
+  const bgC = Math.min(0.035, (isNight ? 0.032 : 0.028) * s * (0.55 + 0.45 * chromaNorm));
+  const bg = oklchToHex(bgL, bgC, effH1);
+  const surface = oklchToHex(surfL, Math.min(0.042, bgC * 1.25), effH1);
+  const line = oklchToHex(lineL, Math.min(0.048, bgC * 1.4), effH1);
+  const control = clampForContrast({ L: 0.56, C: Math.min(0.045, bgC * 1.3), h: effH1 }, [bg, surface], 3.1, "lighter");
+  const muted = clampForContrast({ L: isNight ? 0.71 : 0.74, C: Math.min(0.04, bgC * 1.1), h: effH1 }, [bg, surface], 4.6, "lighter");
+  const ink = clampForContrast({ L: isNight ? 0.86 : 0.945, C: Math.min(0.022, bgC * 0.7), h: effH1 }, [bg, surface], 4.6, "lighter");
 
-  const accBaseC = Math.max(0.055, Math.min(isNight ? 0.115 : 0.135, accentChroma * 0.78 + 0.025)) * (0.35 + 0.65 * s);
-  const accL = isNight ? 0.72 : 0.76;
-  const accent = clampForContrast({ L: accL, C: accBaseC, h: hAcc }, [bg, surface], 4.6, "lighter");
+  const accBaseC = Math.max(0.065, Math.min(isNight ? 0.13 : 0.15, accentChroma * 0.85 + 0.03)) * (0.4 + 0.6 * s);
+  const accent = clampForContrast({ L: isNight ? 0.73 : 0.77, C: accBaseC, h: hAcc }, [bg, surface], 4.6, "lighter");
   const accentInk = clampForContrast({ L: 0.135, C: 0.015, h: hAcc }, [accent], 4.6, "darker");
 
-  const washA = oklchToHex(bgL + 0.028, (isNight ? 0.030 : 0.022) * s, effBgHue);
-  const washB = oklchToHex(bgL + 0.082, (isNight ? 0.048 : 0.042) * s, hAcc);
+  // Visible dark cut-paper shapes (rich chroma up to 0.14 without reducing readability)
+  const sBaseL = isNight ? 0.25 : 0.30;
+  const shape1 = oklchToHex(sBaseL, Math.min(0.14, shapeChromaBase * 0.92), effH1);
+  const shape2 = oklchToHex(sBaseL + 0.04, Math.min(0.13, shapeChromaSec * 0.88), effH2);
+  const shape3 = oklchToHex(sBaseL - 0.02, Math.min(0.11, shapeChromaTer * 0.85), effH3);
+  const shape4 = oklchToHex(sBaseL + 0.02, Math.min(0.095, shapeChromaBase * 0.7), (effH1 + 18) % 360);
+  const shape5 = oklchToHex(sBaseL + 0.07, Math.min(0.14, shapeChromaAcc * 0.95), hAcc);
 
   return {
-    bg,
-    surface,
-    line,
-    control,
-    muted,
-    ink,
-    accent,
-    accentInk,
-    washA,
-    washB,
-    mode,
-    isAchromatic: false,
-    toneLabel: analysis.toneLabel,
-    sourceHue: Math.round(hAcc),
-    sourceHex: analysis.accentHex ?? defaults.sourceHex,
+    bg, surface, line, control, muted, ink, accent, accentInk,
+    washA: shape1, washB: shape2,
+    shape1, shape2, shape3, shape4, shape5,
+    mode, isAchromatic: false, toneLabel: analysis.toneLabel,
+    sourceHue: Math.round(hAcc), sourceHex: analysis.accentHex, paletteKey,
     contrasts: buildContrasts(ink, muted, accent, accentInk, control, bg, surface),
   };
 }
-

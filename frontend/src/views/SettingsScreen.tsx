@@ -45,7 +45,14 @@ export const SettingsScreen: React.FC<Props> = ({
   onDataErased,
   notify,
 }) => {
-  const { colorFollows, strength, setColorFollows, setStrength } = useLivingTheme();
+  const {
+    colorFollows,
+    strength,
+    composition,
+    setColorFollows,
+    setStrength,
+    setComposition,
+  } = useLivingTheme();
   const [profile, setProfile] = useState<UserProfile | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
@@ -244,6 +251,31 @@ export const SettingsScreen: React.FC<Props> = ({
             onChange={(e) => setStrength(Number(e.target.value) / 100)}
             style={{ width: 220, maxWidth: "55%" }}
           />
+        </div>
+
+        <div className="row-between" style={{ paddingTop: 12 }}>
+          <div className="stack-4">
+            <h3 className="h-sub">Background composition</h3>
+            <p className="text-small text-muted">
+              Choose how the flat cut-paper shapes arrange behind the page.
+            </p>
+          </div>
+          <div className="row-8" role="group" aria-label="Background composition">
+            {(["mixed", "stacked", "arches"] as const).map((comp) => (
+              <button
+                key={comp}
+                type="button"
+                className={composition === comp ? "btn btn-primary" : "btn"}
+                aria-pressed={composition === comp}
+                onClick={() => {
+                  setComposition(comp);
+                  notify(`Background set to ${comp}`);
+                }}
+              >
+                {comp === "mixed" ? "Mixed" : comp === "stacked" ? "Stacked" : "Arches"}
+              </button>
+            ))}
+          </div>
         </div>
 
         <div className="row-between" style={{ paddingTop: 12 }}>

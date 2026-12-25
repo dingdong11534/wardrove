@@ -4,6 +4,7 @@ import {
   deriveThemeFromColors,
   garmentToColorInputs,
   type AppThemeMode,
+  type CanvasComposition,
   type ColorInput,
   type DerivedThemeTokens,
 } from "./engine";
@@ -24,15 +25,20 @@ interface ThemeContextValue {
   mode: AppThemeMode;
   colorFollows: boolean;
   strength: number;
+  composition: CanvasComposition;
   tokens: DerivedThemeTokens;
   activeLabel: string;
   setColorFollows: (v: boolean) => void;
   setStrength: (v: number) => void;
-  // Priority layers (highest -> lowest):
-  // 1. activeGarment (opened, selected, or dragged)
-  // 2. savedFlash (just saved, while visible)
-  // 3. ambientOutfit (Today, carousel, or mixer)
-  // 4. default tokens
+  setComposition: (c: CanvasComposition) => void;
+  // Exact priority order:
+  // 1. dragGarment (being dragged)
+  // 2. handItems (clothes picked into hand tray)
+  // 3. activeGarment / savedLayer (opened or just-saved)
+  // 4. ambientOutfit (outfit showing on Today / carousel / mixer)
+  // 5. default tokens (#FAFAFB + pale indigo, dusty rose, sage)
+  setDragGarment: (g: Garment | null) => void;
+  setHandGarments: (garments: Garment[]) => void;
   setActiveGarment: (g: Garment | null, spreadOrigin?: { x: number; y: number }) => void;
   setActiveColors: (inputs: ColorInput[] | null, label?: string) => void;
   triggerSavedTheme: (garments: Garment[], origin?: { x: number; y: number }, label?: string) => void;
@@ -45,6 +51,7 @@ const ThemeContext = createContext<ThemeContextValue | null>(null);
 
 const LS_FOLLOW = "wardrobe-color-follows";
 const LS_STRENGTH = "wardrobe-color-strength";
+const LS_COMP = "wardrobe-canvas-composition";
 
 function applyTokensToRoot(tokens: DerivedThemeTokens) {
   const root = document.documentElement;
@@ -58,6 +65,11 @@ function applyTokensToRoot(tokens: DerivedThemeTokens) {
   root.style.setProperty("--accent-ink", tokens.accentInk);
   root.style.setProperty("--wash-a", tokens.washA);
   root.style.setProperty("--wash-b", tokens.washB);
+  root.style.setProperty("--shape-1", tokens.shape1);
+  root.style.setProperty("--shape-2", tokens.shape2);
+  root.style.setProperty("--shape-3", tokens.shape3);
+  root.style.setProperty("--shape-4", tokens.shape4);
+  root.style.setProperty("--shape-5", tokens.shape5);
 }
 
 export const LivingThemeProvider: React.FC<{
@@ -83,9 +95,21 @@ export const LivingThemeProvider: React.FC<{
     } catch {
       // ignore
     }
-    return 0.75;
+    return 0.85;
   });
 
+  const [composition, setCompositionState] = useState<CanvasComposition>(() => {
+    try {
+      const saved = window.localStorage.getItem(LS_COMP);
+      if (saved === "stacked" || saved === "arches" || saved === "mixed") return saved;
+    } catch {
+      // ignore
+    }
+    return "mixed";
+  });
+
+  const [dragLayer, setDragLayer] = useState<ThemePriorityEntry | null>(null);
+  const [handLayer, setHandLayer] = useState<ThemePriorityEntry | null>(null);
   const [activeLayer, setActiveLayer] = useState<ThemePriorityEntry | null>(null);
   const [savedLayer, setSavedLayer] = useState<ThemePriorityEntry | null>(null);
   const [ambientLayer, setAmbientLayer] = useState<ThemePriorityEntry | null>(null);
@@ -95,7 +119,6 @@ export const LivingThemeProvider: React.FC<{
   const savedTimerRef = useRef<number | null>(null);
   const rippleTimerRef = useRef<number | null>(null);
 
-  // Debounce 150ms while swiping carousel / mixer outfits
   useEffect(() => {
     const id = window.setTimeout(() => {
       setDebouncedAmbient(ambientLayer);
@@ -122,6 +145,15 @@ export const LivingThemeProvider: React.FC<{
     }
   }, []);
 
+  const setComposition = useCallback((c: CanvasComposition) => {
+    setCompositionState(c);
+    try {
+      window.localStorage.setItem(LS_COMP, c);
+    } catch {
+      // ignore
+    }
+  }, []);
+
   const triggerColorSpread = useCallback((hex: string, origin: { x: number; y: number }) => {
     const reduced =
       typeof window !== "undefined" &&
@@ -131,6 +163,26 @@ export const LivingThemeProvider: React.FC<{
     setRipple({ id, x: origin.x, y: origin.y, color: hex });
     if (rippleTimerRef.current) window.clearTimeout(rippleTimerRef.current);
     rippleTimerRef.current = window.setTimeout(() => setRipple(null), 780);
+  }, []);
+
+  const setDragGarment = useCallback((g: Garment | null) => {
+    if (!g) {
+      setDragLayer(null);
+      return;
+    }
+    const inputs = garmentToColorInputs([g]);
+    setDragLayer(inputs.length > 0 ? { inputs, label: `Dragging ${g.name}` } : null);
+  }, []);
+
+  const setHandGarments = useCallback((garments: Garment[]) => {
+    if (garments.length === 0) {
+      setHandLayer(null);
+      return;
+    }
+    const inputs = garmentToColorInputs(garments);
+    const label =
+      garments.length === 1 ? `In hand: ${garments[0].name}` : `In hand: ${garments.length} pieces`;
+    setHandLayer(inputs.length > 0 ? { inputs, label } : null);
   }, []);
 
   const setActiveGarment = useCallback(
@@ -181,7 +233,8 @@ export const LivingThemeProvider: React.FC<{
     setAmbientLayer(inputs.length > 0 ? { inputs, label } : null);
   }, []);
 
-  const winning = activeLayer ?? savedLayer ?? debouncedAmbient;
+  // Priority: drag -> hand tray -> opened/saved -> outfit on screen -> default
+  const winning = dragLayer ?? handLayer ?? activeLayer ?? savedLayer ?? debouncedAmbient;
 
   const tokens = useMemo(() => {
     const effectiveStrength = colorFollows && winning ? strength : 0;
@@ -204,10 +257,14 @@ export const LivingThemeProvider: React.FC<{
       mode,
       colorFollows,
       strength,
+      composition,
       tokens,
       activeLabel: colorFollows && winning ? winning.label : "Default",
       setColorFollows,
       setStrength,
+      setComposition,
+      setDragGarment,
+      setHandGarments,
       setActiveGarment,
       setActiveColors,
       triggerSavedTheme,
@@ -219,10 +276,14 @@ export const LivingThemeProvider: React.FC<{
       mode,
       colorFollows,
       strength,
+      composition,
       tokens,
       winning,
       setColorFollows,
       setStrength,
+      setComposition,
+      setDragGarment,
+      setHandGarments,
       setActiveGarment,
       setActiveColors,
       triggerSavedTheme,

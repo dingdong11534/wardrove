@@ -1,89 +1,55 @@
-/* Strict 7-token foundation + @property registered living theme tokens + Light/Dark/Night */
+/* @property registered living theme tokens + 800ms shape & background blend + Light/Dark/Night */
 
-@property --bg {
-  syntax: "<color>";
-  inherits: true;
-  initial-value: #FFFFFF;
-}
-
-@property --surface {
-  syntax: "<color>";
-  inherits: true;
-  initial-value: #F5F3F4;
-}
-
-@property --line {
-  syntax: "<color>";
-  inherits: true;
-  initial-value: #E3DFE1;
-}
-
-@property --control {
-  syntax: "<color>";
-  inherits: true;
-  initial-value: #8A8285;
-}
-
-@property --muted {
-  syntax: "<color>";
-  inherits: true;
-  initial-value: #665E62;
-}
-
-@property --ink {
-  syntax: "<color>";
-  inherits: true;
-  initial-value: #1C181A;
-}
-
-@property --accent {
-  syntax: "<color>";
-  inherits: true;
-  initial-value: #8A2432;
-}
-
-@property --accent-ink {
-  syntax: "<color>";
-  inherits: true;
-  initial-value: #FFFFFF;
-}
-
-@property --wash-a {
-  syntax: "<color>";
-  inherits: true;
-  initial-value: #FAF6F6;
-}
-
-@property --wash-b {
-  syntax: "<color>";
-  inherits: true;
-  initial-value: #F3E9EA;
-}
+@property --bg { syntax: "<color>"; inherits: true; initial-value: #FAFAFB; }
+@property --surface { syntax: "<color>"; inherits: true; initial-value: #F2F1F3; }
+@property --line { syntax: "<color>"; inherits: true; initial-value: #DEDCE1; }
+@property --control { syntax: "<color>"; inherits: true; initial-value: #7D767B; }
+@property --muted { syntax: "<color>"; inherits: true; initial-value: #5B545A; }
+@property --ink { syntax: "<color>"; inherits: true; initial-value: #1B171A; }
+@property --accent { syntax: "<color>"; inherits: true; initial-value: #8A2432; }
+@property --accent-ink { syntax: "<color>"; inherits: true; initial-value: #FFFFFF; }
+@property --wash-a { syntax: "<color>"; inherits: true; initial-value: #DCE3EE; }
+@property --wash-b { syntax: "<color>"; inherits: true; initial-value: #EBDADD; }
+@property --shape-1 { syntax: "<color>"; inherits: true; initial-value: #DCE3EE; }
+@property --shape-2 { syntax: "<color>"; inherits: true; initial-value: #EBDADD; }
+@property --shape-3 { syntax: "<color>"; inherits: true; initial-value: #D9E3DA; }
+@property --shape-4 { syntax: "<color>"; inherits: true; initial-value: #E4E8F0; }
+@property --shape-5 { syntax: "<color>"; inherits: true; initial-value: #E7CDD1; }
 
 :root {
-  --bg: #FFFFFF;
-  --surface: #F5F3F4;
-  --line: #E3DFE1;
-  --control: #8A8285;
-  --muted: #665E62;
-  --ink: #1C181A;
+  --bg: #FAFAFB;
+  --surface: #F2F1F3;
+  --line: #DEDCE1;
+  --control: #7D767B;
+  --muted: #5B545A;
+  --ink: #1B171A;
   --accent: #8A2432;
   --accent-ink: #FFFFFF;
-  --wash-a: #FAF6F6;
-  --wash-b: #F3E9EA;
+  --wash-a: #DCE3EE;
+  --wash-b: #EBDADD;
+  --shape-1: #DCE3EE;
+  --shape-2: #EBDADD;
+  --shape-3: #D9E3DA;
+  --shape-4: #E4E8F0;
+  --shape-5: #E7CDD1;
 
-  /* 600ms smooth interruptible crossfade on registered color tokens only (no transition:all) */
+  /* 800ms smooth interruptible crossfade on registered color tokens only */
   transition:
-    --bg 600ms cubic-bezier(0.23, 1, 0.32, 1),
-    --surface 600ms cubic-bezier(0.23, 1, 0.32, 1),
-    --line 600ms cubic-bezier(0.23, 1, 0.32, 1),
-    --control 600ms cubic-bezier(0.23, 1, 0.32, 1),
-    --muted 600ms cubic-bezier(0.23, 1, 0.32, 1),
-    --ink 600ms cubic-bezier(0.23, 1, 0.32, 1),
-    --accent 600ms cubic-bezier(0.23, 1, 0.32, 1),
-    --accent-ink 600ms cubic-bezier(0.23, 1, 0.32, 1),
-    --wash-a 600ms cubic-bezier(0.23, 1, 0.32, 1),
-    --wash-b 600ms cubic-bezier(0.23, 1, 0.32, 1);
+    --bg 800ms cubic-bezier(0.23, 1, 0.32, 1),
+    --surface 800ms cubic-bezier(0.23, 1, 0.32, 1),
+    --line 800ms cubic-bezier(0.23, 1, 0.32, 1),
+    --control 800ms cubic-bezier(0.23, 1, 0.32, 1),
+    --muted 800ms cubic-bezier(0.23, 1, 0.32, 1),
+    --ink 800ms cubic-bezier(0.23, 1, 0.32, 1),
+    --accent 800ms cubic-bezier(0.23, 1, 0.32, 1),
+    --accent-ink 800ms cubic-bezier(0.23, 1, 0.32, 1),
+    --wash-a 800ms cubic-bezier(0.23, 1, 0.32, 1),
+    --wash-b 800ms cubic-bezier(0.23, 1, 0.32, 1),
+    --shape-1 800ms cubic-bezier(0.23, 1, 0.32, 1),
+    --shape-2 800ms cubic-bezier(0.23, 1, 0.32, 1),
+    --shape-3 800ms cubic-bezier(0.23, 1, 0.32, 1),
+    --shape-4 800ms cubic-bezier(0.23, 1, 0.32, 1),
+    --shape-5 800ms cubic-bezier(0.23, 1, 0.32, 1);
 
   --font-family: "Schibsted Grotesk", system-ui, sans-serif;
 
@@ -120,55 +86,57 @@
 }
 
 :root[data-theme="dark"] {
-  --bg: #151214;
-  --surface: #211D1F;
-  --line: #383235;
-  --control: #7A7276;
-  --muted: #ADA4A8;
-  --ink: #F3F0F1;
+  --bg: #141418;
+  --surface: #201F25;
+  --line: #34323C;
+  --control: #7B7682;
+  --muted: #AFA9B5;
+  --ink: #F3F1F5;
   --accent: #EE929E;
-  --accent-ink: #1A0E10;
-  --wash-a: #1C1618;
-  --wash-b: #2A1E21;
+  --accent-ink: #1B0F12;
+  --wash-a: #252D40;
+  --wash-b: #39262E;
+  --shape-1: #252D40;
+  --shape-2: #39262E;
+  --shape-3: #233228;
+  --shape-4: #1E2432;
+  --shape-5: #4A2A34;
 
   --shadow-float: 0 16px 40px color-mix(in srgb, var(--bg) 72%, transparent);
 }
 
-/* Night theme: deep, dim ink ground informed by colour_engine.py's ai/indigo hue */
 :root[data-theme="night"] {
-  --bg: #06090F;
-  --surface: #0F131D;
-  --line: #1F2638;
-  --control: #626E8A;
-  --muted: #8F9BB6;
-  --ink: #C5D0E6;
+  --bg: #070A12;
+  --surface: #101522;
+  --line: #222A3F;
+  --control: #62708F;
+  --muted: #95A2BE;
+  --ink: #CBD6EC;
   --accent: #8DAAE7;
   --accent-ink: #070C17;
-  --wash-a: #090E19;
-  --wash-b: #161E34;
+  --wash-a: #141D33;
+  --wash-b: #211924;
+  --shape-1: #141D33;
+  --shape-2: #211924;
+  --shape-3: #12201D;
+  --shape-4: #0D1424;
+  --shape-5: #1E2E52;
 
   --shadow-float: 0 18px 44px color-mix(in srgb, var(--bg) 82%, transparent);
 }
 
-/* Snap tokens synchronously during a View Transition circle wipe so snapshots are crisp */
 :root[data-vt-switching="true"] {
   transition: none;
 }
 
-/* Disable default crossfade so the circular View Transition wipe runs cleanly */
 ::view-transition-old(root),
 ::view-transition-new(root) {
   animation: none;
   mix-blend-mode: normal;
 }
 
-::view-transition-new(root) {
-  z-index: 999;
-}
-
-::view-transition-old(root) {
-  z-index: 1;
-}
+::view-transition-new(root) { z-index: 999; }
+::view-transition-old(root) { z-index: 1; }
 
 *,
 *::before,
@@ -201,17 +169,13 @@ textarea {
   color: inherit;
 }
 
-button {
-  cursor: pointer;
-}
+button { cursor: pointer; }
 
-/* Visible focus ring on everything focusable */
 :focus-visible {
   outline: 2px solid var(--accent);
   outline-offset: 2px;
 }
 
-/* Accent-matched native controls */
 input[type="checkbox"],
 input[type="radio"],
 input[type="range"] {
@@ -225,9 +189,7 @@ code,
   font-variant-numeric: slashed-zero tabular-nums;
 }
 
-.pull-quote {
-  hanging-punctuation: first;
-}
+.pull-quote { hanging-punctuation: first; }
 
 ::selection {
   background: var(--accent);
@@ -242,9 +204,7 @@ code,
   border-radius: var(--r-photo);
 }
 
-.tabular-num {
-  font-variant-numeric: tabular-nums;
-}
+.tabular-num { font-variant-numeric: tabular-nums; }
 
 @media (prefers-reduced-motion: reduce) {
   :root {
@@ -258,7 +218,12 @@ code,
       --accent 150ms linear,
       --accent-ink 150ms linear,
       --wash-a 150ms linear,
-      --wash-b 150ms linear;
+      --wash-b 150ms linear,
+      --shape-1 150ms linear,
+      --shape-2 150ms linear,
+      --shape-3 150ms linear,
+      --shape-4 150ms linear,
+      --shape-5 150ms linear;
   }
 
   *,

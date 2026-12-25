@@ -13,8 +13,10 @@
   width: 100%;
   max-width: 1360px;
   margin: 0 auto;
-  padding: var(--s-24) var(--s-16) calc(var(--s-72) + var(--s-48) + env(safe-area-inset-bottom));
+  padding: var(--s-24) var(--s-16) calc(var(--s-72) + var(--s-72) + env(safe-area-inset-bottom));
   flex: 1;
+  position: relative;
+  z-index: 1;
 }
 
 /* Desktop leaves clear horizontal space on the side where the swing-tag dial hangs */
@@ -115,11 +117,12 @@
   font-weight: 500;
   white-space: nowrap;
   text-decoration: none;
-  transition: transform 140ms var(--ease-enter), background-color 160ms var(--ease-enter), border-color 160ms var(--ease-enter), opacity 160ms var(--ease-enter);
+  /* Remove CSS transform transition so Motion owns transform exclusively (no fighting) */
+  transition: background-color 160ms var(--ease-enter), border-color 160ms var(--ease-enter), opacity 160ms var(--ease-enter);
 }
 
 .btn:active:not(:disabled) {
-  transform: scale(0.96);
+  opacity: 0.92;
 }
 
 .btn:disabled {
@@ -329,23 +332,107 @@
 }
 
 /* =========================================================================
-   Draggable Swing-Tag Dial Navigation (defaults left, mirrors inward)
+   Layered Cut-Paper Background Canvas (behind ALL screens)
+   ========================================================================= */
+.layered-canvas {
+  position: fixed;
+  inset: 0;
+  pointer-events: none;
+  z-index: 0;
+  overflow: hidden;
+  background: var(--bg);
+}
+
+.layered-canvas-svg {
+  width: 100%;
+  height: 100%;
+  display: block;
+  transform-origin: 50% 50%;
+}
+
+.layered-canvas.is-breathing .layered-canvas-svg {
+  animation: canvas-drift 20s ease-in-out infinite alternate;
+}
+
+.layered-canvas.is-paused .layered-canvas-svg {
+  animation: none;
+}
+
+@keyframes canvas-drift {
+  from { transform: scale(1) translate3d(0, 0, 0); }
+  to { transform: scale(1.035) translate3d(-10px, 8px, 0); }
+}
+
+/* Near-solid readable backing where headings/text cross edge shapes */
+.settings-section,
+.details-panel,
+.state-notice {
+  background: color-mix(in srgb, var(--bg) 92%, transparent);
+  border-radius: var(--r-control);
+}
+
+.settings-section {
+  padding: var(--s-24);
+  margin-bottom: var(--s-16);
+}
+
+.details-panel {
+  padding: var(--s-12) var(--s-16);
+}
+
+/* =========================================================================
+   Draggable Swing-Tag Dial Navigation — 0x0 anchor, fixed hover zones, zero flicker
    ========================================================================= */
 .dial-dock {
-  z-index: 56;
-  display: flex;
-  align-items: center;
+  z-index: 58;
+  width: 0;
+  height: 0;
+  overflow: visible;
   touch-action: none;
 }
 
-.dial-dock.is-dragging {
-  z-index: 80;
+.dial-dock.state-dragging {
+  z-index: 90;
   cursor: grabbing;
 }
 
-/* Contracted garment swing tag hanging from a short loop */
+/* Fixed hover region per state: prevents expanding/flickering during close exit */
+.dial-hover-zone {
+  position: absolute;
+  top: 0;
+  pointer-events: none;
+}
+
+.dial-hover-zone.zone-left { left: 0; }
+.dial-hover-zone.zone-right { right: 0; }
+
+.dial-hover-zone.zone-closed {
+  width: 128px;
+  height: 56px;
+  top: -28px;
+  pointer-events: auto;
+}
+
+.dial-hover-zone.zone-open {
+  width: 244px;
+  height: 392px;
+  top: -196px;
+  pointer-events: auto;
+}
+
+@media (max-width: 767px) {
+  .dial-hover-zone.zone-open {
+    width: 212px;
+    height: 332px;
+    top: -166px;
+  }
+}
+
+/* Contracted garment swing tag / ALWAYS-grabbable grip on the exact same (0,0) anchor */
 .swing-tag {
-  position: relative;
+  position: absolute;
+  top: 50%;
+  transform: translateY(-50%);
   border: none;
   background: transparent;
   padding: 0;
@@ -353,11 +440,14 @@
   align-items: center;
   cursor: grab;
   touch-action: none;
+  z-index: 12;
+  pointer-events: auto;
 }
 
-.swing-tag:active { cursor: grabbing; }
-.swing-tag.is-hidden-tag { opacity: 0; pointer-events: none; position: absolute; }
-.swing-tag-right { flex-direction: row-reverse; }
+.swing-tag-left { left: 0; }
+.swing-tag-right { right: 0; flex-direction: row-reverse; }
+.swing-tag:active,
+.swing-tag.is-dragging-tag { cursor: grabbing; }
 
 .swing-tag-string {
   width: 14px;
@@ -365,6 +455,10 @@
   background: var(--accent);
   display: block;
   flex-shrink: 0;
+}
+
+.swing-tag.is-grip-compact .swing-tag-string {
+  width: 6px;
 }
 
 .swing-tag-body {
@@ -381,6 +475,11 @@
   font-weight: 500;
   white-space: nowrap;
   box-shadow: var(--shadow-float);
+}
+
+.swing-tag.is-grip-compact .swing-tag-body {
+  min-height: 36px;
+  padding: 0 var(--s-8);
 }
 
 .swing-tag-left .swing-tag-body {
@@ -405,21 +504,25 @@
   flex-shrink: 0;
 }
 
-.swing-tag-text {
-  display: inline-block;
+.swing-tag-text { display: inline-block; }
+
+/* Expanded inward-facing half-circle dial anchored strictly at (0,50%) — NEVER in flex flow */
+.dial-arc-panel {
+  position: absolute;
+  top: 50%;
+  margin-top: -190px;
+  width: 244px;
+  height: 380px;
+  z-index: 6;
 }
 
-/* Expanded inward-facing half-circle dial with multi-stop OKLCH wash */
-.dial-arc-panel {
-  position: relative;
-  width: 244px;
-  height: 360px;
-  pointer-events: auto;
-}
+.dial-panel-left { left: 0; }
+.dial-panel-right { right: 0; }
 
 .dial-arc-panel.is-compact {
+  margin-top: -162px;
   width: 204px;
-  height: 310px;
+  height: 324px;
 }
 
 .dial-arc-disc {
@@ -430,20 +533,18 @@
   height: 380px;
   border: 1px solid var(--line);
   box-shadow: var(--shadow-float);
-  /* Eased multi-stop OKLCH silk-layer wash (no blurred blobs) */
   background:
     radial-gradient(
       ellipse at 0% 50%,
-      var(--wash-b) 0%,
-      color-mix(in oklch, var(--wash-b) 62%, var(--wash-a)) 28%,
-      color-mix(in oklch, var(--wash-a) 72%, var(--surface)) 60%,
+      var(--shape-2) 0%,
+      color-mix(in oklch, var(--shape-1) 62%, var(--bg)) 42%,
       var(--surface) 100%
     );
 }
 
 .dial-arc-panel.is-compact .dial-arc-disc {
-  width: 188px;
-  height: 320px;
+  width: 192px;
+  height: 324px;
 }
 
 .dial-disc-left {
@@ -459,9 +560,8 @@
   background:
     radial-gradient(
       ellipse at 100% 50%,
-      var(--wash-b) 0%,
-      color-mix(in oklch, var(--wash-b) 62%, var(--wash-a)) 28%,
-      color-mix(in oklch, var(--wash-a) 72%, var(--surface)) 60%,
+      var(--shape-2) 0%,
+      color-mix(in oklch, var(--shape-1) 62%, var(--bg)) 42%,
       var(--surface) 100%
     );
 }
@@ -470,11 +570,11 @@
   position: absolute;
   top: 50%;
   transform: translateY(-50%);
-  z-index: 5;
+  z-index: 7;
 }
 
-.dial-hub-left { left: 16px; }
-.dial-hub-right { right: 16px; }
+.dial-hub-left { left: 52px; }
+.dial-hub-right { right: 52px; }
 
 .dial-hub {
   width: 44px;
@@ -517,7 +617,7 @@
   font-size: var(--text-13);
   font-weight: 500;
   white-space: nowrap;
-  z-index: 4;
+  z-index: 6;
   box-shadow: var(--shadow-float);
 }
 
@@ -530,17 +630,15 @@
   border-color: var(--ink);
 }
 
-.dial-item-label {
-  display: inline-block;
-}
+.dial-item-label { display: inline-block; }
 
 .dial-utility-row {
   position: absolute;
-  bottom: -24px;
+  bottom: -18px;
   display: flex;
   align-items: center;
   gap: var(--s-4);
-  z-index: 6;
+  z-index: 8;
 }
 
 .dial-util-left { left: var(--s-12); }
@@ -577,8 +675,211 @@
 .dial-mobile-scrim {
   position: fixed;
   inset: 0;
-  z-index: -1;
-  background: color-mix(in srgb, var(--ink) 26%, transparent);
+  z-index: 54;
+  background: color-mix(in srgb, var(--ink) 28%, transparent);
+}
+
+/* =========================================================================
+   Pick clothes into my hand — Tray, fanned hangers, curved-arc flying cutouts
+   ========================================================================= */
+.tile-details-link {
+  border: none;
+  background: transparent;
+  padding: 0;
+  font-size: var(--text-13);
+  font-weight: 500;
+  color: var(--muted);
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .tile-details-link:hover { color: var(--ink); }
+}
+
+.garment-photo-frame.is-in-hand {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+.flying-layer {
+  position: fixed;
+  inset: 0;
+  pointer-events: none;
+  z-index: 95;
+  overflow: hidden;
+}
+
+.flying-cutout {
+  position: fixed;
+  pointer-events: none;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.flying-cutout img {
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+  display: block;
+}
+
+.hand-tray {
+  position: fixed;
+  bottom: calc(var(--s-16) + env(safe-area-inset-bottom));
+  z-index: 52;
+  background: var(--bg);
+  border: 1px solid var(--line);
+  border-radius: var(--r-sheet);
+  padding: var(--s-12);
+  box-shadow: var(--shadow-float);
+  display: flex;
+  flex-direction: column;
+  gap: var(--s-12);
+  min-width: 228px;
+  max-width: min(360px, calc(100vw - 32px));
+}
+
+/* Always park opposite the dial side on desktop so they NEVER overlap */
+.hand-tray.tray-right { right: var(--s-24); left: auto; }
+.hand-tray.tray-left { left: var(--s-24); right: auto; }
+
+@media (max-width: 767px) {
+  .hand-tray,
+  .hand-tray.tray-right,
+  .hand-tray.tray-left {
+    left: var(--s-16);
+    right: var(--s-16);
+    margin: 0 auto;
+    bottom: calc(var(--s-16) + env(safe-area-inset-bottom));
+    min-width: 0;
+    width: auto;
+    max-width: 358px;
+  }
+}
+
+.hand-tray.is-complete {
+  border-color: var(--accent);
+}
+
+.hand-tray.is-flatlay {
+  width: 340px;
+}
+
+.hand-tray-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--s-16);
+}
+
+.hand-tray-mini-btn {
+  min-height: 30px;
+  padding: 0 var(--s-8);
+  font-size: var(--text-13);
+}
+
+.hand-fan {
+  position: relative;
+  height: 112px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  overflow: visible;
+}
+
+.hand-fan-card {
+  position: absolute;
+  width: 74px;
+  height: 92px;
+  padding: var(--s-4);
+  border-radius: var(--r-control);
+  border: 1px solid var(--line);
+  background: var(--surface);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  box-shadow: var(--shadow-float);
+  cursor: grab;
+  touch-action: none;
+}
+
+.hand-fan-card:active { cursor: grabbing; }
+
+.hand-fan-card img {
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+  display: block;
+}
+
+.hand-hanger-hook {
+  position: absolute;
+  top: -8px;
+  left: 50%;
+  margin-left: -5px;
+  width: 10px;
+  height: 8px;
+  border: 1.5px solid var(--control);
+  border-bottom: none;
+  border-radius: var(--r-full) var(--r-full) 0 0;
+}
+
+.hand-remove-dot {
+  position: absolute;
+  top: -6px;
+  right: -6px;
+  width: 18px;
+  height: 18px;
+  border-radius: var(--r-full);
+  background: var(--ink);
+  color: var(--bg);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.hand-flatlay-stage {
+  position: relative;
+  width: 100%;
+  height: 220px;
+  border-radius: var(--r-control);
+  background:
+    radial-gradient(
+      ellipse at 25% 20%,
+      var(--shape-2) 0%,
+      color-mix(in oklch, var(--shape-1) 50%, var(--surface)) 58%,
+      var(--surface) 100%
+    );
+  overflow: hidden;
+}
+
+.hand-flatlay-piece {
+  position: absolute;
+  border: none;
+  background: transparent;
+  padding: 0;
+  cursor: pointer;
+}
+
+.hand-flatlay-piece img {
+  width: 100%;
+  height: auto;
+  object-fit: contain;
+  display: block;
+}
+
+.hand-tray-actions {
+  display: flex;
+  gap: var(--s-8);
+}
+
+.hand-set-btn {
+  flex: 1;
+  min-height: 40px;
+  padding: 0 var(--s-8);
+  font-size: var(--text-13);
 }
 
 /* Tile-only hover tint (hovering a tile never rethemes the page) */
@@ -814,7 +1115,6 @@
   object-fit: contain;
   display: block;
   padding: var(--s-8);
-  transition: transform 240ms var(--ease-enter);
 }
 
 .garment-photo-frame img.photo-cover {

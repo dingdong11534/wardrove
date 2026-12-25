@@ -15,6 +15,7 @@ import { SkeletonCrossfade, StateNotice, WardrobeSkeleton } from "../components/
 import { LiquidHeartButton, OriginMenu } from "../components/ActionControls";
 import { ColorDial } from "../components/DialNav";
 import { WardrobeRail } from "../components/WardrobeRail";
+import { useHand } from "../context/HandContext";
 
 interface Props {
   garments: Garment[];
@@ -53,6 +54,8 @@ export const WardrobeScreen: React.FC<Props> = ({
   onDeleteItem,
 }) => {
   const scale = useMotionScale();
+  const { items: handItems, pickItem, isInHand } = useHand();
+  const pickedIds = useMemo(() => new Set(handItems.map((x) => x.id)), [handItems]);
   const [roleFilter, setRoleFilter] = useState("all");
   const [colorFilter, setColorFilter] = useState("all");
   const [viewMode, setViewMode] = useState<"grid" | "rail">(() => {
@@ -299,7 +302,9 @@ export const WardrobeScreen: React.FC<Props> = ({
           <WardrobeRail
             garments={filtered}
             favourites={favItems}
-            onOpenItem={onOpenItem}
+            pickedIds={pickedIds}
+            onPickItem={pickItem}
+            onOpenDetails={onOpenItem}
             onToggleFavourite={toggleFavItem}
           />
         ) : (
@@ -312,6 +317,7 @@ export const WardrobeScreen: React.FC<Props> = ({
                   `${formatLabel(g.color_main)} ${formatLabel(g.category)}`.trim() || g.name;
                 const isReady = g.current_state === "ready";
                 const isMenuOpen = menuOpenId === g.id;
+                const picked = isInHand(g.id);
 
                 return (
                   <motion.article
@@ -324,7 +330,7 @@ export const WardrobeScreen: React.FC<Props> = ({
                       duration: scaleDuration(BASE_DURATIONS.delete, scale),
                       ease: ENTER_EASE,
                     }}
-                    className="garment-tile"
+                    className={`garment-tile ${picked ? "is-picked" : ""}`}
                     style={
                       g.color_main_hex
                         ? ({ "--tile-tint": g.color_main_hex } as React.CSSProperties)
@@ -334,12 +340,11 @@ export const WardrobeScreen: React.FC<Props> = ({
                     <div style={{ position: "relative" }}>
                       <button
                         type="button"
-                        className="garment-photo-frame garment-tile-frame-tinted"
-                        onClick={(e) => {
-                          const r = e.currentTarget.getBoundingClientRect();
-                          onOpenItem(g, { x: r.left + r.width / 2, y: r.top + r.height / 2 });
-                        }}
-                        aria-label={`Open ${g.name}`}
+                        data-garment-id={g.id}
+                        aria-pressed={picked}
+                        className={`garment-photo-frame garment-tile-frame-tinted ${picked ? "is-in-hand" : ""}`}
+                        onClick={(e) => pickItem(g, e.currentTarget)}
+                        aria-label={picked ? `Remove ${g.name} from hand` : `Pick up ${g.name}`}
                       >
                         {imgUrl ? (
                           <motion.img
@@ -374,13 +379,7 @@ export const WardrobeScreen: React.FC<Props> = ({
 
                     <div className="garment-tile-caption">
                       <div className="garment-meta-row">
-                        <button
-                          type="button"
-                          className="garment-name-btn two-line"
-                          onClick={() => onOpenItem(g)}
-                        >
-                          {g.name}
-                        </button>
+                        <span className="garment-name-btn two-line">{g.name}</span>
                         <button
                           type="button"
                           className="btn btn-ghost btn-icon"
@@ -403,11 +402,25 @@ export const WardrobeScreen: React.FC<Props> = ({
                         </button>
                       </div>
 
-                      {!isReady && (
-                        <span className="text-small text-accent">
-                          {formatLabel(g.current_state)}
-                        </span>
-                      )}
+                      <div className="row-between" style={{ gap: 6 }}>
+                        <button
+                          type="button"
+                          className="tile-details-link"
+                          onClick={(e) => {
+                            const r = e.currentTarget.getBoundingClientRect();
+                            onOpenItem(g, { x: r.left + r.width / 2, y: r.top + r.height / 2 });
+                          }}
+                        >
+                          Details
+                        </button>
+                        {picked ? (
+                          <span className="text-small text-accent">In hand</span>
+                        ) : !isReady ? (
+                          <span className="text-small text-accent">
+                            {formatLabel(g.current_state)}
+                          </span>
+                        ) : null}
+                      </div>
                     </div>
 
                     <OriginMenu open={isMenuOpen} origin="top right">
